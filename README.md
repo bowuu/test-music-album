@@ -30,8 +30,11 @@ node .\generate_album.mjs --format flac
 # 192 kbps Opus:
 node .\generate_album.mjs --format opus
 
-# Force-regenerate cover.jpg as well:
-node .\generate_album.mjs --format flac --regen-cover
+# All formats at once (with 4 concurrent ffmpeg jobs):
+node .\generate_album.mjs --format all --jobs 4
+
+# Custom output directory & force-regenerate cover.jpg:
+node .\generate_album.mjs --format flac --regen-cover --out .\output
 
 # Show all options:
 node .\generate_album.mjs --help
