@@ -1,0 +1,11 @@
+# Ignore generator scripts, docs, and temporary files
+generate_album.mjs
+*.mjs
+*.js
+*.py
+*.ps1
+*.sh
+*.tmp
+*.wav
+*.raw
+*.log
