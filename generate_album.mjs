@@ -9,11 +9,13 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 
 const SR = 44100;
+const DEFAULT_JOBS = Math.max(1, Math.min(4, os.cpus().length || 2));
 
 const FORMATS = {
   mp3: {
@@ -23,6 +25,7 @@ const FORMATS = {
     ext: 'mp3',
     sampleRate: 44100,
     embedCover: true,
+    tagStyle: 'id3',
     codecArgs: ['-c:a', 'libmp3lame', '-q:a', '0', '-id3v2_version', '3'],
   },
   flac: {
@@ -32,6 +35,7 @@ const FORMATS = {
     ext: 'flac',
     sampleRate: 44100,
     embedCover: true,
+    tagStyle: 'vorbis',
     codecArgs: ['-c:a', 'flac', '-compression_level', '8', '-sample_fmt', 's16'],
   },
   opus: {
@@ -41,6 +45,7 @@ const FORMATS = {
     ext: 'opus',
     sampleRate: 48000,
     embedCover: false,
+    tagStyle: 'vorbis',
     codecArgs: ['-c:a', 'libopus', '-b:a', '192k', '-vbr', 'on'],
   },
 };
@@ -53,7 +58,9 @@ function printHelp() {
   console.log(`Usage: node generate_album.mjs [options]
 
 Options:
-  -f, --format <name>   Output audio format (default: mp3)
+  -f, --format <name>   Output format: mp3, flac, opus, all, or comma-separated (default: mp3)
+  -j, --jobs <n>        Concurrent ffmpeg encodes (default: ${DEFAULT_JOBS})
+  -o, --out <dir>       Custom output album directory
       --regen-cover     Force-regenerate cover.jpg even if it already exists
   -h, --help            Show this help message and exit
 
@@ -63,13 +70,51 @@ ${formatLines}
 Examples:
   node generate_album.mjs
   node generate_album.mjs --format flac
-  node generate_album.mjs --format opus --regen-cover`);
+  node generate_album.mjs --format all --jobs 4
+  node generate_album.mjs --format opus --regen-cover --out ./output`);
+}
+
+function parseFormats(raw) {
+  const tokens = raw
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (tokens.length === 0) {
+    throw new Error(`Empty format value. Expected one of: ${Object.keys(FORMATS).join(', ')}, all`);
+  }
+
+  const selected = [];
+  const seen = new Set();
+  for (const token of tokens) {
+    const ids = token === 'all' ? Object.keys(FORMATS) : [token];
+    for (const id of ids) {
+      const format = FORMATS[id];
+      if (!format) {
+        throw new Error(`Unsupported format "${id}". Expected one of: ${Object.keys(FORMATS).join(', ')}, all`);
+      }
+      if (!seen.has(id)) {
+        seen.add(id);
+        selected.push(format);
+      }
+    }
+  }
+  return selected;
 }
 
 function parseArgs(argv) {
-  let formatId = 'mp3';
+  let formatSpec = 'mp3';
+  let jobs = DEFAULT_JOBS;
+  let outDir = null;
   let regenCover = false;
   let help = false;
+
+  const takeValue = (flag, idx) => {
+    const val = argv[idx + 1];
+    if (!val || val.startsWith('-')) {
+      throw new Error(`Missing value for ${flag}.`);
+    }
+    return val;
+  };
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -78,22 +123,32 @@ function parseArgs(argv) {
     } else if (arg === '--regen-cover') {
       regenCover = true;
     } else if (arg === '-f' || arg === '--format') {
-      const next = argv[++i];
-      if (!next) throw new Error(`Missing value for ${arg}. Expected one of: ${Object.keys(FORMATS).join(', ')}`);
-      formatId = next.toLowerCase();
+      formatSpec = takeValue(arg, i++);
     } else if (arg.startsWith('--format=')) {
-      formatId = arg.slice('--format='.length).toLowerCase();
+      formatSpec = arg.slice('--format='.length);
+    } else if (arg === '-j' || arg === '--jobs') {
+      const rawJobs = takeValue(arg, i++);
+      jobs = Number(rawJobs);
+      if (!Number.isInteger(jobs) || jobs < 1) {
+        throw new Error(`Invalid value for ${arg}: "${rawJobs}". Expected a positive integer.`);
+      }
+    } else if (arg.startsWith('--jobs=')) {
+      const rawJobs = arg.slice('--jobs='.length);
+      jobs = Number(rawJobs);
+      if (!Number.isInteger(jobs) || jobs < 1) {
+        throw new Error(`Invalid value for --jobs: "${rawJobs}". Expected a positive integer.`);
+      }
+    } else if (arg === '-o' || arg === '--out') {
+      outDir = takeValue(arg, i++);
+    } else if (arg.startsWith('--out=')) {
+      outDir = arg.slice('--out='.length);
+      if (!outDir) throw new Error('Missing value for --out.');
     } else {
       throw new Error(`Unknown option: ${arg}. Run with --help to see supported options.`);
     }
   }
 
-  const format = FORMATS[formatId];
-  if (!format) {
-    throw new Error(`Unsupported format "${formatId}". Expected one of: ${Object.keys(FORMATS).join(', ')}`);
-  }
-
-  return { format, regenCover, help };
+  return { formats: parseFormats(formatSpec), jobs, outDir, regenCover, help };
 }
 
 const ALBUM_META = {
@@ -394,12 +449,14 @@ async function generateCoverArt(coverPath) {
     }
   }
 
-  await runFfmpegWithInput(
-    [
+  await runFfmpegAtomic(
+    (tmpPath) => [
       '-y', '-hide_banner', '-loglevel', 'error',
       '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${W}x${H}`, '-i', 'pipe:0',
-      '-frames:v', '1', '-q:v', '2', coverPath,
+      '-frames:v', '1', '-q:v', '2', tmpPath,
     ],
+    coverPath,
+    `${coverPath}.tmp.jpg`,
     rgb
   );
 }
@@ -950,8 +1007,9 @@ function applyStereoReverb(bufs, decay = 0.78) {
 
 function masterAndInterleave(bufs) {
   const n = bufs.len;
-  const fadeIn = Math.floor(0.04 * SR);
-  const fadeOut = Math.floor(3.0 * SR);
+  if (n === 0) return new Float32Array(0);
+  const fadeIn = Math.min(Math.floor(0.04 * SR), n);
+  const fadeOut = Math.min(Math.floor(3.0 * SR), n);
 
   let sumSq = 0;
   for (let i = 0; i < n; i++) {
@@ -960,7 +1018,8 @@ function masterAndInterleave(bufs) {
     if (i < fadeIn) {
       const g = i / fadeIn;
       l *= g; r *= g;
-    } else if (i > n - fadeOut) {
+    }
+    if (i > n - fadeOut) {
       const u = (n - i) / fadeOut;
       const g = 0.5 - 0.5 * Math.cos(Math.PI * u);
       l *= g; r *= g;
@@ -1406,17 +1465,57 @@ function synthesizeTrack(track, trackIdx) {
 // ============================================================================
 // FFMPEG PROCESS HELPER (Streams Float32 PCM cleanly with backpressure)
 // ============================================================================
+const activeTempFiles = new Set();
+const activeChildren = new Set();
+
+function cleanupTempFiles() {
+  for (const tmp of activeTempFiles) {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+  }
+  activeTempFiles.clear();
+}
+
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    for (const proc of activeChildren) {
+      try { proc.kill('SIGTERM'); } catch {}
+    }
+    cleanupTempFiles();
+    process.exit(sig === 'SIGINT' ? 130 : 143);
+  });
+}
+
+function ensureFfmpegAvailable() {
+  return new Promise((resolve, reject) => {
+    const proc = spawn('ffmpeg', ['-version'], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    proc.stderr.on('data', (d) => { stderr += d.toString(); });
+    proc.on('error', (err) => {
+      reject(new Error(`ffmpeg is required on PATH (${err.message}). Install ffmpeg and try again.`));
+    });
+    proc.on('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`ffmpeg check failed with code ${code}${stderr ? `:\n${stderr.trim()}` : ''}`));
+    });
+  });
+}
+
 function runFfmpegWithInput(args, bufferOrView) {
   return new Promise((resolve, reject) => {
     const proc = spawn('ffmpeg', args, { stdio: ['pipe', 'ignore', 'pipe'] });
+    activeChildren.add(proc);
     let stderr = '';
     proc.stderr.on('data', (d) => { stderr += d.toString(); });
-    proc.on('error', (err) => reject(new Error(`Failed to start ffmpeg: ${err.message}`)));
+    proc.on('error', (err) => {
+      activeChildren.delete(proc);
+      reject(new Error(`Failed to start ffmpeg: ${err.message}`));
+    });
     proc.stdin.on('error', (err) => {
       if (err.code !== 'EPIPE') reject(err);
     });
 
     proc.on('close', (code) => {
+      activeChildren.delete(proc);
       if (code === 0) resolve();
       else reject(new Error(`ffmpeg exited with code ${code}:\n${stderr.trim()}`));
     });
@@ -1443,89 +1542,147 @@ function runFfmpegWithInput(args, bufferOrView) {
   });
 }
 
+async function runFfmpegAtomic(buildArgs, outPath, tmpPath, bufferOrView) {
+  activeTempFiles.add(tmpPath);
+  try {
+    await runFfmpegWithInput(buildArgs(tmpPath), bufferOrView);
+    fs.renameSync(tmpPath, outPath);
+  } finally {
+    activeTempFiles.delete(tmpPath);
+    try { fs.rmSync(tmpPath, { force: true }); } catch {}
+  }
+}
+
 async function encodeTrack(track, pcmFloat32, coverPath, outPath, format) {
-  const args = [
-    '-y',
-    '-hide_banner',
-    '-loglevel', 'error',
-    '-f', 'f32le',
-    '-ar', String(SR),
-    '-ac', '2',
-    '-i', 'pipe:0',
-  ];
+  const buildArgs = (targetPath) => {
+    const args = [
+      '-y',
+      '-hide_banner',
+      '-loglevel', 'error',
+      '-f', 'f32le',
+      '-ar', String(SR),
+      '-ac', '2',
+      '-i', 'pipe:0',
+    ];
 
-  if (format.embedCover) {
-    args.push('-i', coverPath, '-map', '0:a:0', '-map', '1:v:0');
-  } else {
-    args.push('-map', '0:a:0');
-  }
+    if (format.embedCover) {
+      args.push('-i', coverPath, '-map', '0:a:0', '-map', '1:v:0');
+    } else {
+      args.push('-map', '0:a:0');
+    }
 
-  args.push(
-    '-af', `loudnorm=I=-14:TP=-1.0:LRA=11,aresample=${format.sampleRate}`,
-    '-ar', String(format.sampleRate),
-    '-ac', '2',
-    ...format.codecArgs,
-  );
-
-  if (format.embedCover) {
     args.push(
-      '-c:v', 'copy',
-      '-disposition:v', 'attached_pic',
-      '-metadata:s:v', 'title=Album cover',
-      '-metadata:s:v', 'comment=Cover (front)',
+      '-af', `loudnorm=I=-14:TP=-1.0:LRA=11,aresample=${format.sampleRate}`,
+      '-ar', String(format.sampleRate),
+      '-ac', '2',
+      ...format.codecArgs,
     );
-  }
 
-  args.push(
-    '-metadata', `title=${track.title}`,
-    '-metadata', `artist=${ALBUM_META.artist}`,
-    '-metadata', `album_artist=${ALBUM_META.albumArtist}`,
-    '-metadata', `album=${ALBUM_META.album}`,
-    '-metadata', `date=${ALBUM_META.year}`,
-    '-metadata', `genre=${track.genre}`,
-    '-metadata', `track=${track.num}/${ALBUM_META.tracksPerDisc}`,
-    '-metadata', `disc=${track.disc}/${ALBUM_META.totalDiscs}`,
-    outPath,
-  );
+    if (format.embedCover) {
+      args.push(
+        '-c:v', 'copy',
+        '-disposition:v', 'attached_pic',
+        '-metadata:s:v', 'title=Album cover',
+        '-metadata:s:v', 'comment=Cover (front)',
+      );
+    }
 
-  await runFfmpegWithInput(args, pcmFloat32);
+    args.push(
+      '-metadata', `title=${track.title}`,
+      '-metadata', `artist=${ALBUM_META.artist}`,
+      '-metadata', `album_artist=${ALBUM_META.albumArtist}`,
+      '-metadata', `album=${ALBUM_META.album}`,
+      '-metadata', `date=${ALBUM_META.year}`,
+      '-metadata', `genre=${track.genre}`,
+    );
+
+    if (format.tagStyle === 'vorbis') {
+      args.push(
+        '-metadata', `track=${track.num}`,
+        '-metadata', `tracktotal=${ALBUM_META.tracksPerDisc}`,
+        '-metadata', `disc=${track.disc}`,
+        '-metadata', `disctotal=${ALBUM_META.totalDiscs}`,
+      );
+    } else {
+      args.push(
+        '-metadata', `track=${track.num}/${ALBUM_META.tracksPerDisc}`,
+        '-metadata', `disc=${track.disc}/${ALBUM_META.totalDiscs}`,
+      );
+    }
+
+    args.push(targetPath);
+    return args;
+  };
+
+  await runFfmpegAtomic(buildArgs, outPath, `${outPath}.tmp.${format.ext}`, pcmFloat32);
+}
+
+function formatDuration(durationSec) {
+  const totalSec = Math.round(durationSec);
+  const mins = Math.floor(totalSec / 60);
+  const secs = String(totalSec % 60).padStart(2, '0');
+  return `${mins}:${secs}`;
+}
+
+function createSemaphore(limit) {
+  let active = 0;
+  const queue = [];
+  return async (fn) => {
+    if (active >= limit) {
+      await new Promise((resolve) => queue.push(resolve));
+    }
+    active++;
+    try {
+      return await fn();
+    } finally {
+      active--;
+      if (queue.length > 0) queue.shift()();
+    }
+  };
 }
 
 // ============================================================================
 // MAIN ENTRYPOINT
 // ============================================================================
 async function main() {
-  const { format, regenCover, help } = parseArgs(process.argv.slice(2));
+  const { formats, jobs, outDir, regenCover, help } = parseArgs(process.argv.slice(2));
   if (help) {
     printHelp();
     return;
   }
 
+  await ensureFfmpegAvailable();
+
   const projectRoot = path.dirname(fileURLToPath(import.meta.url));
-  const albumDir = path.join(projectRoot, ALBUM_META.artist, `${ALBUM_META.album} (${ALBUM_META.year})`);
+  const defaultAlbumDir = path.join(projectRoot, ALBUM_META.artist, `${ALBUM_META.album} (${ALBUM_META.year})`);
+  const albumDir = outDir ? path.resolve(outDir) : defaultAlbumDir;
   const coverPath = path.join(albumDir, 'cover.jpg');
   const plexIgnorePath = path.join(projectRoot, '.plexignore');
 
   fs.mkdirSync(albumDir, { recursive: true });
-  console.log(`Format: ${format.label} — ${format.description}`);
+  const formatSummary = formats.map((f) => `${f.label} (${f.id})`).join(', ');
+  console.log(`Formats: ${formatSummary} | Jobs: ${jobs}`);
 
-  // 1. Create .plexignore
-  const plexIgnoreContent = [
-    '# Ignore generator scripts, docs, and temporary files',
-    'generate_album.mjs',
-    '*.mjs',
-    '*.js',
-    '*.py',
-    '*.ps1',
-    '*.sh',
-    '*.tmp',
-    '*.wav',
-    '*.raw',
-    '*.log',
-    '',
-  ].join('\n');
-  fs.writeFileSync(plexIgnorePath, plexIgnoreContent, 'utf8');
-  console.log(`Created: ${plexIgnorePath}`);
+  // 1. Create .plexignore when writing inside the repository root
+  const resolvedRoot = path.resolve(projectRoot);
+  if (albumDir === resolvedRoot || albumDir.startsWith(resolvedRoot + path.sep)) {
+    const plexIgnoreContent = [
+      '# Ignore generator scripts, docs, and temporary files',
+      'generate_album.mjs',
+      '*.mjs',
+      '*.js',
+      '*.py',
+      '*.ps1',
+      '*.sh',
+      '*.tmp',
+      '*.wav',
+      '*.raw',
+      '*.log',
+      '',
+    ].join('\n');
+    fs.writeFileSync(plexIgnorePath, plexIgnoreContent, 'utf8');
+    console.log(`Created: ${plexIgnorePath}`);
+  }
 
   // 2. Create or reuse 1024x1024 cover.jpg
   if (regenCover || !fs.existsSync(coverPath)) {
@@ -1536,31 +1693,49 @@ async function main() {
     console.log(`Using existing cover art: ${coverPath}`);
   }
 
-  // 3. Synthesize and encode all 20 tracks
+  // 3. Synthesize and encode all tracks with bounded ffmpeg concurrency
   const startAll = Date.now();
-  for (let i = 0; i < TRACKS.length; i++) {
-    const tr = TRACKS[i];
-    const numStr = String(tr.num).padStart(2, '0');
-    const fileName = `${tr.disc}-${numStr} - ${tr.title}.${format.ext}`;
-    const outPath = path.join(albumDir, fileName);
+  const totalTasks = TRACKS.length * formats.length;
+  const countWidth = String(totalTasks).length;
+  const trackConcurrency = Math.min(TRACKS.length, Math.max(1, Math.ceil(jobs / formats.length)));
+  const withEncodeSlot = createSemaphore(jobs);
+  let nextTrackIdx = 0;
+  let completedTasks = 0;
 
-    const t0 = Date.now();
-    const { samples, durationSec } = synthesizeTrack(tr, i);
-    await encodeTrack(tr, samples, coverPath, outPath, format);
+  const runTrackWorker = async () => {
+    while (nextTrackIdx < TRACKS.length) {
+      const idx = nextTrackIdx++;
+      const tr = TRACKS[idx];
+      const numStr = String(tr.num).padStart(2, '0');
+      const { samples, durationSec } = synthesizeTrack(tr, idx);
+      const durStr = formatDuration(durationSec);
 
-    const mins = Math.floor(durationSec / 60);
-    const secs = String(Math.round(durationSec % 60)).padStart(2, '0');
-    const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
-    console.log(
-      `[${String(i + 1).padStart(2, '0')}/20] ${fileName.padEnd(35)} | ${mins}:${secs} | ${tr.bpm} BPM | ${tr.genre.padEnd(20)} (${elapsed}s)`
-    );
-  }
+      await Promise.all(
+        formats.map((format) =>
+          withEncodeSlot(async () => {
+            const fileName = `${tr.disc}-${numStr} - ${tr.title}.${format.ext}`;
+            const outPath = path.join(albumDir, fileName);
+            const t0 = Date.now();
+            await encodeTrack(tr, samples, coverPath, outPath, format);
+            const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
+            const done = ++completedTasks;
+            console.log(
+              `[${String(done).padStart(countWidth, '0')}/${totalTasks}] ${fileName.padEnd(36)} | ${durStr} | ${tr.bpm} BPM | ${tr.genre.padEnd(20)} (${elapsed}s)`
+            );
+          })
+        )
+      );
+    }
+  };
+
+  await Promise.all(Array.from({ length: trackConcurrency }, runTrackWorker));
 
   const totalTime = ((Date.now() - startAll) / 1000).toFixed(1);
-  console.log(`\nComplete! Generated 20 ${format.label} tracks in ${totalTime}s at:\n${albumDir}`);
+  console.log(`\nComplete! Generated ${totalTasks} track files at:\n${albumDir} (${totalTime}s)`);
 }
 
 main().catch((err) => {
+  cleanupTempFiles();
   console.error('\nError:', err.message);
   process.exit(1);
 });
