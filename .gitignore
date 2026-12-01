@@ -1,0 +1,8 @@
+.DS_Store
+Thumbs.db
+desktop.ini
+temp/
+*.wav
+*.tmp
+*.raw
+*.log
