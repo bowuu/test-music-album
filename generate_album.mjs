@@ -3,8 +3,9 @@
  * Self-contained 2-Disc, 20-Track Test Music Album Generator for Plex & Music Players
  * - Zero npm dependencies (Node.js 18+ & ffmpeg on PATH)
  * - Generates flat multi-disc Plex folder layout, .plexignore, 1024x1024 cover.jpg,
- *   and 20 distinct multi-section synthesized tracks (2:00-3:00 each) encoded as
- *   44.1 kHz stereo MP3 V0 with ID3v2.3 tags, loudnorm (-14 LUFS), and embedded APIC art.
+ *   and 20 distinct multi-section synthesized tracks (2:00-3:00 each) with loudnorm (-14 LUFS)
+ *   and metadata tags in your choice of MP3 V0 (--format mp3), FLAC (--format flac),
+ *   or 192 kbps Opus (--format opus).
  */
 
 import fs from 'node:fs';
@@ -13,7 +14,87 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 
 const SR = 44100;
-const REGEN_COVER = process.argv.includes('--regen-cover');
+
+const FORMATS = {
+  mp3: {
+    id: 'mp3',
+    label: 'MP3 V0',
+    description: '44.1 kHz stereo MP3 V0 (libmp3lame -q:a 0, ID3v2.3, embedded cover)',
+    ext: 'mp3',
+    sampleRate: 44100,
+    embedCover: true,
+    codecArgs: ['-c:a', 'libmp3lame', '-q:a', '0', '-id3v2_version', '3'],
+  },
+  flac: {
+    id: 'flac',
+    label: 'FLAC (~500 kbps)',
+    description: '44.1 kHz 16-bit stereo FLAC (compression level 8, embedded cover)',
+    ext: 'flac',
+    sampleRate: 44100,
+    embedCover: true,
+    codecArgs: ['-c:a', 'flac', '-compression_level', '8', '-sample_fmt', 's16'],
+  },
+  opus: {
+    id: 'opus',
+    label: 'Opus 192 kbps',
+    description: '48 kHz stereo Opus at 192 kbps VBR (libopus, folder cover.jpg)',
+    ext: 'opus',
+    sampleRate: 48000,
+    embedCover: false,
+    codecArgs: ['-c:a', 'libopus', '-b:a', '192k', '-vbr', 'on'],
+  },
+};
+
+function printHelp() {
+  const formatLines = Object.values(FORMATS)
+    .map((f) => `  ${f.id.padEnd(6)} ${f.label.padEnd(18)} ${f.description}`)
+    .join('\n');
+
+  console.log(`Usage: node generate_album.mjs [options]
+
+Options:
+  -f, --format <name>   Output audio format (default: mp3)
+      --regen-cover     Force-regenerate cover.jpg even if it already exists
+  -h, --help            Show this help message and exit
+
+Available formats:
+${formatLines}
+
+Examples:
+  node generate_album.mjs
+  node generate_album.mjs --format flac
+  node generate_album.mjs --format opus --regen-cover`);
+}
+
+function parseArgs(argv) {
+  let formatId = 'mp3';
+  let regenCover = false;
+  let help = false;
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '-h' || arg === '--help') {
+      help = true;
+    } else if (arg === '--regen-cover') {
+      regenCover = true;
+    } else if (arg === '-f' || arg === '--format') {
+      const next = argv[++i];
+      if (!next) throw new Error(`Missing value for ${arg}. Expected one of: ${Object.keys(FORMATS).join(', ')}`);
+      formatId = next.toLowerCase();
+    } else if (arg.startsWith('--format=')) {
+      formatId = arg.slice('--format='.length).toLowerCase();
+    } else {
+      throw new Error(`Unknown option: ${arg}. Run with --help to see supported options.`);
+    }
+  }
+
+  const format = FORMATS[formatId];
+  if (!format) {
+    throw new Error(`Unsupported format "${formatId}". Expected one of: ${Object.keys(FORMATS).join(', ')}`);
+  }
+
+  return { format, regenCover, help };
+}
 
 const ALBUM_META = {
   album: 'Album Name Here',
@@ -1362,7 +1443,7 @@ function runFfmpegWithInput(args, bufferOrView) {
   });
 }
 
-async function encodeTrackToMp3(track, pcmFloat32, coverPath, outPath) {
+async function encodeTrack(track, pcmFloat32, coverPath, outPath, format) {
   const args = [
     '-y',
     '-hide_banner',
@@ -1371,19 +1452,31 @@ async function encodeTrackToMp3(track, pcmFloat32, coverPath, outPath) {
     '-ar', String(SR),
     '-ac', '2',
     '-i', 'pipe:0',
-    '-i', coverPath,
-    '-map', '0:a:0',
-    '-map', '1:v:0',
-    '-af', `loudnorm=I=-14:TP=-1.0:LRA=11,aresample=${SR}`,
-    '-ar', String(SR),
+  ];
+
+  if (format.embedCover) {
+    args.push('-i', coverPath, '-map', '0:a:0', '-map', '1:v:0');
+  } else {
+    args.push('-map', '0:a:0');
+  }
+
+  args.push(
+    '-af', `loudnorm=I=-14:TP=-1.0:LRA=11,aresample=${format.sampleRate}`,
+    '-ar', String(format.sampleRate),
     '-ac', '2',
-    '-c:a', 'libmp3lame',
-    '-q:a', '0',
-    '-c:v', 'copy',
-    '-id3v2_version', '3',
-    '-disposition:v', 'attached_pic',
-    '-metadata:s:v', 'title=Album cover',
-    '-metadata:s:v', 'comment=Cover (front)',
+    ...format.codecArgs,
+  );
+
+  if (format.embedCover) {
+    args.push(
+      '-c:v', 'copy',
+      '-disposition:v', 'attached_pic',
+      '-metadata:s:v', 'title=Album cover',
+      '-metadata:s:v', 'comment=Cover (front)',
+    );
+  }
+
+  args.push(
     '-metadata', `title=${track.title}`,
     '-metadata', `artist=${ALBUM_META.artist}`,
     '-metadata', `album_artist=${ALBUM_META.albumArtist}`,
@@ -1393,7 +1486,8 @@ async function encodeTrackToMp3(track, pcmFloat32, coverPath, outPath) {
     '-metadata', `track=${track.num}/${ALBUM_META.tracksPerDisc}`,
     '-metadata', `disc=${track.disc}/${ALBUM_META.totalDiscs}`,
     outPath,
-  ];
+  );
+
   await runFfmpegWithInput(args, pcmFloat32);
 }
 
@@ -1401,12 +1495,19 @@ async function encodeTrackToMp3(track, pcmFloat32, coverPath, outPath) {
 // MAIN ENTRYPOINT
 // ============================================================================
 async function main() {
+  const { format, regenCover, help } = parseArgs(process.argv.slice(2));
+  if (help) {
+    printHelp();
+    return;
+  }
+
   const projectRoot = path.dirname(fileURLToPath(import.meta.url));
   const albumDir = path.join(projectRoot, ALBUM_META.artist, `${ALBUM_META.album} (${ALBUM_META.year})`);
   const coverPath = path.join(albumDir, 'cover.jpg');
   const plexIgnorePath = path.join(projectRoot, '.plexignore');
 
   fs.mkdirSync(albumDir, { recursive: true });
+  console.log(`Format: ${format.label} — ${format.description}`);
 
   // 1. Create .plexignore
   const plexIgnoreContent = [
@@ -1427,7 +1528,7 @@ async function main() {
   console.log(`Created: ${plexIgnorePath}`);
 
   // 2. Create or reuse 1024x1024 cover.jpg
-  if (REGEN_COVER || !fs.existsSync(coverPath)) {
+  if (regenCover || !fs.existsSync(coverPath)) {
     process.stdout.write('Generating 1024x1024 cover.jpg ("Album Art")... ');
     await generateCoverArt(coverPath);
     console.log('done.');
@@ -1440,23 +1541,23 @@ async function main() {
   for (let i = 0; i < TRACKS.length; i++) {
     const tr = TRACKS[i];
     const numStr = String(tr.num).padStart(2, '0');
-    const fileName = `${tr.disc}-${numStr} - ${tr.title}.mp3`;
+    const fileName = `${tr.disc}-${numStr} - ${tr.title}.${format.ext}`;
     const outPath = path.join(albumDir, fileName);
 
     const t0 = Date.now();
     const { samples, durationSec } = synthesizeTrack(tr, i);
-    await encodeTrackToMp3(tr, samples, coverPath, outPath);
+    await encodeTrack(tr, samples, coverPath, outPath, format);
 
     const mins = Math.floor(durationSec / 60);
     const secs = String(Math.round(durationSec % 60)).padStart(2, '0');
     const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
     console.log(
-      `[${String(i + 1).padStart(2, '0')}/20] ${fileName.padEnd(34)} | ${mins}:${secs} | ${tr.bpm} BPM | ${tr.genre.padEnd(20)} (${elapsed}s)`
+      `[${String(i + 1).padStart(2, '0')}/20] ${fileName.padEnd(35)} | ${mins}:${secs} | ${tr.bpm} BPM | ${tr.genre.padEnd(20)} (${elapsed}s)`
     );
   }
 
   const totalTime = ((Date.now() - startAll) / 1000).toFixed(1);
-  console.log(`\nComplete! Generated 20 MP3 V0 tracks in ${totalTime}s at:\n${albumDir}`);
+  console.log(`\nComplete! Generated 20 ${format.label} tracks in ${totalTime}s at:\n${albumDir}`);
 }
 
 main().catch((err) => {
