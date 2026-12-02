@@ -19,13 +19,13 @@ export const FORMATS = {
   },
   flac: {
     id: 'flac',
-    label: 'FLAC (~500 kbps)',
-    description: '44.1 kHz 16-bit stereo FLAC (compression level 8, embedded cover)',
+    label: 'FLAC (~520 kbps)',
+    description: '44.1 kHz 16-bit stereo FLAC (compression level 5, embedded cover)',
     ext: 'flac',
     sampleRate: 44100,
     embedCover: true,
     tagStyle: 'vorbis',
-    codecArgs: ['-c:a', 'flac', '-compression_level', '8', '-sample_fmt', 's16'],
+    codecArgs: ['-c:a', 'flac', '-compression_level', '5', '-sample_fmt', 's16'],
   },
   opus: {
     id: 'opus',
