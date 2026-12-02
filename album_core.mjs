@@ -1138,8 +1138,9 @@ function makePhrase(rand, bars = 2, density = 0.55, maxStep = 2) {
   return out;
 }
 
-export function synthesizeTrack(track, trackIdx) {
-  const rand = mulberry32(1337 + trackIdx * 7919);
+export function synthesizeTrack(track, trackIdx, seed = 1337) {
+  const baseSeed = Number.isFinite(seed) ? (seed >>> 0) : 1337;
+  const rand = mulberry32(baseSeed + trackIdx * 7919);
   const secMap = getSectionLayout(track.bars);
   const totalBars = secMap.length;
   const beatSec = 60 / track.bpm;
