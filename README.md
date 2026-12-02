@@ -26,8 +26,6 @@ Don't want to wait for browser generation? Grab ready-made `.zip` files for ever
   - **Opus** — Modern, compact high-efficiency audio.
   - **WAV** — Uncompressed 16-bit stereo audio.
 
----
-
 ## For Developers (Command-Line Usage)
 
 If you'd like to generate the album from the terminal (requires **Node.js 18+** and **`ffmpeg`** on `PATH`, with zero npm dependencies):
