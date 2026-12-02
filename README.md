@@ -6,18 +6,29 @@ A 2-disc, 10-track test album designed for audio player testing, multi-disc libr
 
 - **Album:** `Album Name`
 - **Artist / Album Artist:** `Artist Name`
-- **Artwork:** `1024×1024` `cover.jpg` (vinyl record with outer amber glow and `"ALBUM ART"` typography)
-- **Formats (selectable via `--format`):**
-  - `mp3` (default): 44.1 kHz stereo MP3 V0 (`libmp3lame -q:a 0`), ID3v2.3 tags (`track=1/5`, `disc=1/2`), embedded `cover.jpg`
-  - `flac`: 44.1 kHz 16-bit stereo FLAC (`-compression_level 8`), Vorbis tags (`TRACKNUMBER`/`TRACKTOTAL`, `DISCNUMBER`/`DISCTOTAL`), embedded `cover.jpg`
+- **Formats (selectable via `--format` or in the web app):**
+  - `mp3` (default): 44.1 kHz stereo MP3 V0 (`libmp3lame -q:a 0`), ID3v2.3 tags, embedded `1024×1024` `cover.jpg`
+  - `flac`: 44.1 kHz 16-bit stereo FLAC (`-compression_level 8`), Vorbis tags, embedded `1024×1024` `cover.jpg`
   - `opus`: 48 kHz stereo Opus at 192 kbps VBR (`libopus -b:a 192k`), Vorbis tags, uses folder `cover.jpg`
 - **Processing:** Loudness-normalized (`-14 LUFS`, `-1.0 dBTP`)
-- **Layout:** `Artist Name/Album Name (2026)/` with flat multi-disc naming (`1-01 - Pop Track`..`1-05 - EDM Track` and `2-01 - House Track`..`2-05 - Folk Track`, ~30 MB total for MP3 V0)
+- **Layout:** Flat multi-disc folder structure (`1-01`..`1-05` and `2-01`..`2-05`)
 - **10 Genre Tracks (~1:25–1:43 each):**
   - **Disc 1:** Pop, Rock, Country, Latin, EDM
   - **Disc 2:** House, Metal, Jazz, Classical, Folk
 
-## Regenerating
+## Option 1: Download Pre-built `.zip` Archives (No Install)
+
+Pre-generated `.zip` archives for **MP3**, **FLAC**, and **Opus** are built automatically by [`.github/workflows/release.yml`](.github/workflows/release.yml) and attached to **GitHub Releases** whenever a `v*` tag is pushed (or triggered manually via `workflow_dispatch`).
+
+## Option 2: Browser Web App (No Node.js or `ffmpeg` Install)
+
+Open [`index.html`](index.html) via GitHub Pages (enable **Settings → Pages → Deploy from branch `main` `/ (root)`**) or any local static server (e.g. `python -m http.server`).
+
+- Runs the exact same pure-JS DSP synthesizer ([`album_core.mjs`](album_core.mjs)) inside a Web Worker ([`synth.worker.js`](synth.worker.js)).
+- Encodes MP3 V0, FLAC, and Opus in-browser using `ffmpeg.wasm` and downloads a ready-to-use `.zip`.
+- Lets you customize Album, Artist, Album Artist, and Year before generating.
+
+## Option 3: Regenerating Locally via CLI
 
 Requires **Node.js 18+** and **`ffmpeg`** on `PATH` (zero npm dependencies):
 
@@ -43,5 +54,5 @@ node .\generate_album.mjs --help
 
 ## License
 
-- **Code (`generate_album.mjs`, scripts):** [MIT License](LICENSE)
+- **Code (`generate_album.mjs`, `album_core.mjs`, `synth.worker.js`, `index.html`):** [MIT License](LICENSE)
 - **Generated Audio & Artwork (`*.mp3`, `*.flac`, `*.opus`, `cover.jpg`):** Dedicated to the public domain under **CC0 1.0 Universal** (no attribution required).

@@ -1,0 +1,56 @@
+name: Build & Release Test Music Album
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional tag name to publish a GitHub Release (e.g. v1.0.0). Leave empty to build artifacts only.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Generate MP3, FLAC, and Opus archives
+        run: |
+          mkdir -p release-assets
+          for fmt in mp3 flac opus; do
+            out_base="dist/${fmt}"
+            album_dir="${out_base}/Artist Name/Album Name (2026)"
+            node ./generate_album.mjs --format "${fmt}" --jobs 4 --out "${album_dir}"
+            (cd "${out_base}" && zip -r -0 "../../release-assets/test-music-album-${fmt}.zip" "Artist Name")
+          done
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-music-album-archives
+          path: release-assets/*.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
+          generate_release_notes: true
+          files: release-assets/*.zip
