@@ -247,7 +247,7 @@
 
         <div class="actions">
           <button id="generateBtn" class="primary" disabled>Generate &amp; Download .zip</button>
-          <span class="hint">First run downloads ~25 MB for <code>ffmpeg.wasm</code>.</span>
+          <span class="hint">MP3 (<code>lamejs</code>) &amp; WAV run instantly; FLAC/Opus download ~25 MB for <code>ffmpeg.wasm</code> on first run.</span>
         </div>
 
         <div class="progress-wrap" id="progressWrap">
@@ -263,7 +263,16 @@
   </div>
 
   <script type="module">
-    import { ALBUM_META, FORMATS, TRACKS, buildFfmpegTrackArgs, formatDuration } from './album_core.mjs';
+    import {
+      ALBUM_META,
+      FORMATS,
+      SR,
+      TRACKS,
+      buildFfmpegTrackArgs,
+      buildId3v23Tag,
+      encodeWav,
+      formatDuration,
+    } from './album_core.mjs';
 
     if (location.protocol === 'file:') {
       document.getElementById('fileProtocolWarn').style.display = 'block';
@@ -381,6 +390,50 @@
       return ffmpeg;
     }
 
+    let lameModPromise = null;
+    async function getMp3Encoder() {
+      if (!lameModPromise) {
+        appendLog('Loading lamejs MP3 encoder (~150 KB)…');
+        lameModPromise = import('https://esm.sh/@breezystack/lamejs@1.2.7').then((m) => m.Mp3Encoder);
+      }
+      return lameModPromise;
+    }
+
+    function encodeMp3WithLame(interleavedFloat32, track, albumMeta, coverBytes, Mp3Encoder) {
+      const n = interleavedFloat32.length / 2;
+      const left = new Int16Array(n);
+      const right = new Int16Array(n);
+      for (let i = 0; i < n; i++) {
+        const l = Math.max(-1, Math.min(1, interleavedFloat32[i * 2]));
+        const r = Math.max(-1, Math.min(1, interleavedFloat32[i * 2 + 1]));
+        left[i] = Math.round(l < 0 ? l * 32768 : l * 32767);
+        right[i] = Math.round(r < 0 ? r * 32768 : r * 32767);
+      }
+
+      const encoder = new Mp3Encoder(2, SR, 256);
+      const chunks = [buildId3v23Tag(track, albumMeta, coverBytes)];
+      const blockSize = 1152;
+      for (let i = 0; i < n; i += blockSize) {
+        const buf = encoder.encodeBuffer(
+          left.subarray(i, i + blockSize),
+          right.subarray(i, i + blockSize)
+        );
+        if (buf.length > 0) chunks.push(buf);
+      }
+      const tail = encoder.flush();
+      if (tail.length > 0) chunks.push(tail);
+
+      let totalLen = 0;
+      for (const c of chunks) totalLen += c.length;
+      const out = new Uint8Array(totalLen);
+      let off = 0;
+      for (const c of chunks) {
+        out.set(c, off);
+        off += c.length;
+      }
+      return out;
+    }
+
     generateBtn.addEventListener('click', async () => {
       const selectedIds = [...document.querySelectorAll('input[name="format"]:checked')].map((el) => el.value);
       if (selectedIds.length === 0) {
@@ -388,6 +441,10 @@
         return;
       }
       const selectedFormats = selectedIds.map((id) => FORMATS[id]);
+      const needsFfmpeg = selectedFormats.some((f) => f.id === 'flac' || f.id === 'opus');
+      const needsLame = selectedFormats.some((f) => f.id === 'mp3');
+      const hasMultipleWav = selectedFormats.filter((f) => f.ext === 'wav').length > 1;
+
       const albumMeta = {
         ...ALBUM_META,
         album: metaAlbum.value.trim() || ALBUM_META.album,
@@ -402,9 +459,10 @@
       setProgress(2, 'Initializing…');
 
       try {
-        const [{ default: JSZip }, ffmpeg] = await Promise.all([
+        const [{ default: JSZip }, ffmpeg, Mp3Encoder] = await Promise.all([
           import('https://esm.sh/jszip@3.10.1'),
-          getFFmpeg(),
+          needsFfmpeg ? getFFmpeg() : Promise.resolve(null),
+          needsLame ? getMp3Encoder() : Promise.resolve(null),
         ]);
 
         const zip = new JSZip();
@@ -412,7 +470,9 @@
         const albumFolder = zip.folder(folderPath);
         albumFolder.file('cover.jpg', coverJpegBytes);
 
-        await ffmpeg.writeFile('cover.jpg', coverJpegBytes);
+        if (ffmpeg) {
+          await ffmpeg.writeFile('cover.jpg', coverJpegBytes);
+        }
 
         const totalSteps = TRACKS.length * selectedFormats.length;
         let completed = 0;
@@ -423,39 +483,53 @@
           setProgress((completed / totalSteps) * 95 + 3, `Synthesizing ${tr.title}…`);
 
           const { buffer, durationSec } = await runWorkerTask({ type: 'track', index: idx });
+          const pcmFloat32 = new Float32Array(buffer);
           const pcmBytes = new Uint8Array(buffer);
           const durStr = formatDuration(durationSec);
 
-          await ffmpeg.writeFile('input.f32', pcmBytes);
+          if (ffmpeg) {
+            await ffmpeg.writeFile('input.f32', pcmBytes);
+          }
 
           for (const format of selectedFormats) {
-            const fileName = `${tr.disc}-${numStr} - ${tr.title}.${format.ext}`;
-            const outName = `out.${format.ext}`;
+            const wavSuffix = hasMultipleWav && format.ext === 'wav' ? ` (${format.bitDepth}-bit)` : '';
+            const fileName = `${tr.disc}-${numStr} - ${tr.title}${wavSuffix}.${format.ext}`;
             setProgress((completed / totalSteps) * 95 + 3, `Encoding ${fileName}…`);
 
-            const args = buildFfmpegTrackArgs(tr, format, {
-              inputPath: 'input.f32',
-              coverInputPath: 'cover.jpg',
-              outputPath: outName,
-              albumMeta,
-            });
-            const exitCode = await ffmpeg.exec(args);
-            if (exitCode !== 0) {
-              throw new Error(`ffmpeg failed on ${fileName} (exit code ${exitCode})`);
+            let encoded;
+            if (format.ext === 'wav') {
+              encoded = encodeWav(pcmFloat32, format.bitDepth, format.sampleRate);
+            } else if (format.id === 'mp3') {
+              encoded = encodeMp3WithLame(pcmFloat32, tr, albumMeta, coverJpegBytes, Mp3Encoder);
+            } else {
+              const outName = `out.${format.ext}`;
+              const args = buildFfmpegTrackArgs(tr, format, {
+                inputPath: 'input.f32',
+                coverInputPath: 'cover.jpg',
+                outputPath: outName,
+                albumMeta,
+              });
+              const exitCode = await ffmpeg.exec(args);
+              if (exitCode !== 0) {
+                throw new Error(`ffmpeg failed on ${fileName} (exit code ${exitCode})`);
+              }
+              encoded = await ffmpeg.readFile(outName);
+              await ffmpeg.deleteFile(outName);
             }
 
-            const encoded = await ffmpeg.readFile(outName);
             albumFolder.file(fileName, encoded);
-            await ffmpeg.deleteFile(outName);
-
             completed++;
             appendLog(`[${completed}/${totalSteps}] ${fileName} (${durStr} | ${tr.genre})`);
           }
 
-          await ffmpeg.deleteFile('input.f32');
+          if (ffmpeg) {
+            await ffmpeg.deleteFile('input.f32');
+          }
         }
 
-        await ffmpeg.deleteFile('cover.jpg');
+        if (ffmpeg) {
+          await ffmpeg.deleteFile('cover.jpg');
+        }
 
         setProgress(98, 'Building .zip archive…');
         const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });

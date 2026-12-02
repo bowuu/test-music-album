@@ -37,6 +37,28 @@ export const FORMATS = {
     tagStyle: 'vorbis',
     codecArgs: ['-c:a', 'libopus', '-b:a', '192k', '-vbr', 'on'],
   },
+  wav: {
+    id: 'wav',
+    label: 'WAV 16-bit',
+    description: '44.1 kHz 16-bit stereo PCM (uncompressed, folder cover.jpg)',
+    ext: 'wav',
+    sampleRate: 44100,
+    bitDepth: 16,
+    embedCover: false,
+    tagStyle: 'riff',
+    codecArgs: ['-c:a', 'pcm_s16le'],
+  },
+  wav24: {
+    id: 'wav24',
+    label: 'WAV 24-bit',
+    description: '44.1 kHz 24-bit stereo PCM (uncompressed, folder cover.jpg)',
+    ext: 'wav',
+    sampleRate: 44100,
+    bitDepth: 24,
+    embedCover: false,
+    tagStyle: 'riff',
+    codecArgs: ['-c:a', 'pcm_s24le'],
+  },
 };
 
 export const ALBUM_META = {
@@ -178,6 +200,137 @@ export function buildFfmpegTrackArgs(track, format, { inputPath, coverInputPath,
 
   args.push(outputPath);
   return args;
+}
+
+/**
+ * Pure-JS RIFF/WAVE encoder (16-bit or 24-bit signed little-endian PCM).
+ */
+export function encodeWav(interleavedFloat32, bitDepth = 16, sampleRate = SR) {
+  const channels = 2;
+  const bytesPerSample = bitDepth === 24 ? 3 : 2;
+  const numSamples = interleavedFloat32.length;
+  const dataSize = numSamples * bytesPerSample;
+  const out = new Uint8Array(44 + dataSize);
+  const view = new DataView(out.buffer);
+
+  const writeStr = (off, str) => {
+    for (let i = 0; i < str.length; i++) out[off + i] = str.charCodeAt(i);
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, channels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * channels * bytesPerSample, true);
+  view.setUint16(32, channels * bytesPerSample, true);
+  view.setUint16(34, bitDepth, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  if (bitDepth === 24) {
+    let off = 44;
+    for (let i = 0; i < numSamples; i++) {
+      const s = clamp(interleavedFloat32[i], -1, 1);
+      const v = Math.round(s < 0 ? s * 8388608 : s * 8388607);
+      out[off++] = v & 0xff;
+      out[off++] = (v >> 8) & 0xff;
+      out[off++] = (v >> 16) & 0xff;
+    }
+  } else {
+    let off = 44;
+    for (let i = 0; i < numSamples; i++) {
+      const s = clamp(interleavedFloat32[i], -1, 1);
+      const v = Math.round(s < 0 ? s * 32768 : s * 32767);
+      view.setInt16(off, v, true);
+      off += 2;
+    }
+  }
+  return out;
+}
+
+/**
+ * Pure-JS ID3v2.3 tag builder with UTF-16LE text frames and optional APIC cover.jpg.
+ */
+export function buildId3v23Tag(track, albumMeta = ALBUM_META, coverJpegBytes = null) {
+  const frames = [];
+
+  const encodeUtf16Le = (str) => {
+    const buf = new Uint8Array(2 + str.length * 2);
+    buf[0] = 0xff;
+    buf[1] = 0xfe;
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i);
+      buf[2 + i * 2] = c & 0xff;
+      buf[2 + i * 2 + 1] = (c >> 8) & 0xff;
+    }
+    return buf;
+  };
+
+  const pushFrame = (id, payload) => {
+    const f = new Uint8Array(10 + payload.length);
+    for (let i = 0; i < 4; i++) f[i] = id.charCodeAt(i);
+    const len = payload.length;
+    f[4] = (len >>> 24) & 0xff;
+    f[5] = (len >>> 16) & 0xff;
+    f[6] = (len >>> 8) & 0xff;
+    f[7] = len & 0xff;
+    f.set(payload, 10);
+    frames.push(f);
+  };
+
+  const pushText = (id, value) => {
+    const textBytes = encodeUtf16Le(String(value));
+    const payload = new Uint8Array(1 + textBytes.length);
+    payload[0] = 0x01; // UTF-16 with BOM
+    payload.set(textBytes, 1);
+    pushFrame(id, payload);
+  };
+
+  pushText('TIT2', track.title);
+  pushText('TPE1', albumMeta.artist);
+  pushText('TPE2', albumMeta.albumArtist);
+  pushText('TALB', albumMeta.album);
+  pushText('TYER', albumMeta.year);
+  pushText('TCON', track.genre);
+  pushText('TRCK', `${track.num}/${albumMeta.tracksPerDisc}`);
+  pushText('TPOS', `${track.disc}/${albumMeta.totalDiscs}`);
+
+  if (coverJpegBytes && coverJpegBytes.length > 0) {
+    const mime = 'image/jpeg';
+    const payload = new Uint8Array(1 + mime.length + 1 + 1 + 1 + coverJpegBytes.length);
+    let p = 0;
+    payload[p++] = 0x00; // ISO-8859-1 description
+    for (let i = 0; i < mime.length; i++) payload[p++] = mime.charCodeAt(i);
+    payload[p++] = 0x00; // null-terminated MIME
+    payload[p++] = 0x03; // Cover (front)
+    payload[p++] = 0x00; // empty description
+    payload.set(coverJpegBytes, p);
+    pushFrame('APIC', payload);
+  }
+
+  let bodySize = 0;
+  for (const f of frames) bodySize += f.length;
+
+  const out = new Uint8Array(10 + bodySize);
+  out[0] = 0x49; out[1] = 0x44; out[2] = 0x33; // "ID3"
+  out[3] = 0x03; out[4] = 0x00; // v2.3.0
+  out[5] = 0x00;
+  // Syncsafe 28-bit size
+  out[6] = (bodySize >>> 21) & 0x7f;
+  out[7] = (bodySize >>> 14) & 0x7f;
+  out[8] = (bodySize >>> 7) & 0x7f;
+  out[9] = bodySize & 0x7f;
+
+  let offset = 10;
+  for (const f of frames) {
+    out.set(f, offset);
+    offset += f.length;
+  }
+  return out;
 }
 
 // ============================================================================
