@@ -31,10 +31,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg
 
-      - name: Generate MP3, FLAC, and Opus archives
+      - name: Generate MP3, FLAC, Opus, and WAV archives
         run: |
           mkdir -p release-assets
-          for fmt in mp3 flac opus; do
+          for fmt in mp3 flac opus wav; do
             out_base="dist/${fmt}"
             album_dir="${out_base}/Artist Name/Album Name (2026)"
             node ./generate_album.mjs --format "${fmt}" --jobs 4 --out "${album_dir}"

@@ -48,17 +48,6 @@ export const FORMATS = {
     tagStyle: 'riff',
     codecArgs: ['-c:a', 'pcm_s16le'],
   },
-  wav24: {
-    id: 'wav24',
-    label: 'WAV 24-bit',
-    description: '44.1 kHz 24-bit stereo PCM (uncompressed, folder cover.jpg)',
-    ext: 'wav',
-    sampleRate: 44100,
-    bitDepth: 24,
-    embedCover: false,
-    tagStyle: 'riff',
-    codecArgs: ['-c:a', 'pcm_s24le'],
-  },
 };
 
 export const ALBUM_META = {
