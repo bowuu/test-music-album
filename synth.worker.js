@@ -10,9 +10,9 @@ self.onmessage = (event) => {
     }
 
     if (msg.type === 'track') {
-      const { index } = msg;
+      const { index, seed } = msg;
       const track = TRACKS[index];
-      const { samples, durationSec } = synthesizeTrack(track, index);
+      const { samples, durationSec } = synthesizeTrack(track, index, seed);
       self.postMessage(
         { type: 'track', index, buffer: samples.buffer, durationSec },
         [samples.buffer]
