@@ -19,7 +19,7 @@ export const FORMATS = {
   },
   flac: {
     id: 'flac',
-    label: 'FLAC (~520 kbps)',
+    label: 'FLAC 16-bit',
     description: '44.1 kHz 16-bit stereo FLAC (compression level 5, embedded cover)',
     ext: 'flac',
     sampleRate: 44100,
