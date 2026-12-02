@@ -443,7 +443,6 @@
       const selectedFormats = selectedIds.map((id) => FORMATS[id]);
       const needsFfmpeg = selectedFormats.some((f) => f.id === 'flac' || f.id === 'opus');
       const needsLame = selectedFormats.some((f) => f.id === 'mp3');
-      const hasMultipleWav = selectedFormats.filter((f) => f.ext === 'wav').length > 1;
 
       const albumMeta = {
         ...ALBUM_META,
@@ -492,8 +491,7 @@
           }
 
           for (const format of selectedFormats) {
-            const wavSuffix = hasMultipleWav && format.ext === 'wav' ? ` (${format.bitDepth}-bit)` : '';
-            const fileName = `${tr.disc}-${numStr} - ${tr.title}${wavSuffix}.${format.ext}`;
+            const fileName = `${tr.disc}-${numStr} - ${tr.title}.${format.ext}`;
             setProgress((completed / totalSteps) * 95 + 3, `Encoding ${fileName}…`);
 
             let encoded;

@@ -1,6 +1,9 @@
 # Test Music Album
 
-A 2-disc, 10-track test album designed for audio player testing, multi-disc libraries, UI layouts, and screenshot mockups. Supports **MP3 V0**, **FLAC (~500 kbps)**, and **192 kbps Opus**.
+A 2-disc, 10-track test album designed for audio player testing, multi-disc libraries, UI layouts, and screenshot mockups. Supports **MP3**, **FLAC**, **Opus**, and **WAV**.
+
+> **[Open the Browser Generator → https://bowuu.github.io/test-music-album/](https://bowuu.github.io/test-music-album/)**
+> Generate and download the album as a `.zip` directly in your browser (no Node.js or `ffmpeg` install required), or grab pre-built `.zip` files from **[GitHub Releases](https://github.com/bowuu/test-music-album/releases)**.
 
 ## What's Inside
 
@@ -11,7 +14,6 @@ A 2-disc, 10-track test album designed for audio player testing, multi-disc libr
   - `flac`: 44.1 kHz 16-bit stereo FLAC (`-compression_level 8`), Vorbis tags, embedded `1024×1024` `cover.jpg`
   - `opus`: 48 kHz stereo Opus at 192 kbps VBR (`libopus -b:a 192k`), Vorbis tags, uses folder `cover.jpg`
   - `wav`: 44.1 kHz 16-bit stereo PCM WAV (uncompressed, uses folder `cover.jpg`)
-  - `wav24`: 44.1 kHz 24-bit stereo PCM WAV (uncompressed, uses folder `cover.jpg`)
 - **Processing:** Loudness-normalized (`-14 LUFS`, `-1.0 dBTP`)
 - **Layout:** Flat multi-disc folder structure (`1-01`..`1-05` and `2-01`..`2-05`)
 - **10 Genre Tracks (~1:25–1:43 each):**
@@ -20,14 +22,14 @@ A 2-disc, 10-track test album designed for audio player testing, multi-disc libr
 
 ## Option 1: Download Pre-built `.zip` Archives (No Install)
 
-Pre-generated `.zip` archives for **MP3**, **FLAC**, and **Opus** are built automatically by [`.github/workflows/release.yml`](.github/workflows/release.yml) and attached to **GitHub Releases** whenever a `v*` tag is pushed (or triggered manually via `workflow_dispatch`).
+Pre-generated `.zip` archives for **MP3**, **FLAC**, **Opus**, and **WAV** are built automatically by [`.github/workflows/release.yml`](.github/workflows/release.yml) and available on **[GitHub Releases](https://github.com/bowuu/test-music-album/releases)**.
 
 ## Option 2: Browser Web App (No Node.js or `ffmpeg` Install)
 
-Open [`index.html`](index.html) via GitHub Pages (enable **Settings → Pages → Deploy from branch `main` `/ (root)`**) or any local static server (e.g. `python -m http.server`).
+Use the hosted web app at **[https://bowuu.github.io/test-music-album/](https://bowuu.github.io/test-music-album/)** (or serve [`index.html`](index.html) locally with `python -m http.server`).
 
 - Runs the exact same pure-JS DSP synthesizer ([`album_core.mjs`](album_core.mjs)) inside a Web Worker ([`synth.worker.js`](synth.worker.js)).
-- **MP3** (`lamejs`, ~150 KB) and **WAV** (16-bit & 24-bit, pure JS) encode directly without `ffmpeg.wasm`.
+- **MP3** (`lamejs`, ~150 KB) and **WAV** (16-bit, pure JS) encode directly without `ffmpeg.wasm`.
 - **FLAC** and **Opus** load `ffmpeg.wasm` (~25 MB on first run) for in-browser encoding.
 - Lets you customize Album, Artist, Album Artist, and Year before generating.
 
@@ -44,6 +46,9 @@ node .\generate_album.mjs --format flac
 
 # 192 kbps Opus:
 node .\generate_album.mjs --format opus
+
+# 16-bit WAV:
+node .\generate_album.mjs --format wav
 
 # All formats at once (with 4 concurrent ffmpeg jobs):
 node .\generate_album.mjs --format all --jobs 4
