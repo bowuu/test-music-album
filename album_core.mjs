@@ -9,7 +9,7 @@ export const SR = 44100;
 export const FORMATS = {
   mp3: {
     id: 'mp3',
-    label: 'MP3 V0',
+    label: 'MP3 V0 (~256 kbps)',
     description: '44.1 kHz stereo MP3 V0 (libmp3lame -q:a 0, ID3v2.3, embedded cover)',
     ext: 'mp3',
     sampleRate: 44100,
@@ -19,7 +19,7 @@ export const FORMATS = {
   },
   flac: {
     id: 'flac',
-    label: 'FLAC 16-bit',
+    label: 'FLAC 16-bit (~800 kbps)',
     description: '44.1 kHz 16-bit stereo FLAC (compression level 5, embedded cover)',
     ext: 'flac',
     sampleRate: 44100,
@@ -39,7 +39,7 @@ export const FORMATS = {
   },
   wav: {
     id: 'wav',
-    label: 'WAV 16-bit',
+    label: 'WAV 16-bit (1411 kbps)',
     description: '44.1 kHz 16-bit stereo PCM (uncompressed, folder cover.jpg)',
     ext: 'wav',
     sampleRate: 44100,
