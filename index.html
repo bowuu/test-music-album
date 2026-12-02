@@ -517,16 +517,15 @@
       setProgress(2, 'Initializing…');
 
       try {
-        const [{ default: JSZip }, ffmpeg, Mp3Encoder] = await Promise.all([
-          import('https://esm.sh/jszip@3.10.1'),
+        const [{ zip }, ffmpeg, Mp3Encoder] = await Promise.all([
+          import('https://esm.sh/fflate@0.8.2'),
           needsFfmpeg ? getFFmpeg() : Promise.resolve(null),
           needsLame ? getMp3Encoder() : Promise.resolve(null),
         ]);
 
-        const zip = new JSZip();
+        const zipFiles = {};
         const folderPath = `${albumMeta.artist}/${albumMeta.album} (${albumMeta.year})`;
-        const albumFolder = zip.folder(folderPath);
-        albumFolder.file('cover.jpg', coverJpegBytes);
+        zipFiles[`${folderPath}/cover.jpg`] = coverJpegBytes;
 
         if (ffmpeg) {
           await ffmpeg.writeFile('cover.jpg', coverJpegBytes.slice());
@@ -578,7 +577,7 @@
             await ffmpeg.deleteFile(outName);
           }
 
-          albumFolder.file(fileName, encoded);
+          zipFiles[`${folderPath}/${fileName}`] = encoded;
           completed++;
           appendLog(`[${completed}/${totalSteps}] ${fileName} (${durStr} | ${tr.genre})`);
 
@@ -592,7 +591,13 @@
         }
 
         setProgress(98, 'Building .zip archive…');
-        const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+        const zipBytes = await new Promise((resolve, reject) => {
+          zip(zipFiles, { level: 0 }, (err, data) => {
+            if (err) reject(err);
+            else resolve(data);
+          });
+        });
+        const zipBlob = new Blob([zipBytes], { type: 'application/zip' });
         const zipName = `test-music-album-${format.id}.zip`;
         const url = URL.createObjectURL(zipBlob);
         const a = document.createElement('a');
