@@ -7,9 +7,11 @@ A 2-disc, 10-track test album designed for audio player testing, multi-disc libr
 - **Album:** `Album Name`
 - **Artist / Album Artist:** `Artist Name`
 - **Formats (selectable via `--format` or in the web app):**
-  - `mp3` (default): 44.1 kHz stereo MP3 V0 (`libmp3lame -q:a 0`), ID3v2.3 tags, embedded `1024×1024` `cover.jpg`
+  - `mp3` (default): 44.1 kHz stereo MP3 V0 (`libmp3lame -q:a 0` in CLI; 256 kbps `lamejs` in browser), ID3v2.3 tags, embedded `1024×1024` `cover.jpg`
   - `flac`: 44.1 kHz 16-bit stereo FLAC (`-compression_level 8`), Vorbis tags, embedded `1024×1024` `cover.jpg`
   - `opus`: 48 kHz stereo Opus at 192 kbps VBR (`libopus -b:a 192k`), Vorbis tags, uses folder `cover.jpg`
+  - `wav`: 44.1 kHz 16-bit stereo PCM WAV (uncompressed, uses folder `cover.jpg`)
+  - `wav24`: 44.1 kHz 24-bit stereo PCM WAV (uncompressed, uses folder `cover.jpg`)
 - **Processing:** Loudness-normalized (`-14 LUFS`, `-1.0 dBTP`)
 - **Layout:** Flat multi-disc folder structure (`1-01`..`1-05` and `2-01`..`2-05`)
 - **10 Genre Tracks (~1:25–1:43 each):**
@@ -25,7 +27,8 @@ Pre-generated `.zip` archives for **MP3**, **FLAC**, and **Opus** are built auto
 Open [`index.html`](index.html) via GitHub Pages (enable **Settings → Pages → Deploy from branch `main` `/ (root)`**) or any local static server (e.g. `python -m http.server`).
 
 - Runs the exact same pure-JS DSP synthesizer ([`album_core.mjs`](album_core.mjs)) inside a Web Worker ([`synth.worker.js`](synth.worker.js)).
-- Encodes MP3 V0, FLAC, and Opus in-browser using `ffmpeg.wasm` and downloads a ready-to-use `.zip`.
+- **MP3** (`lamejs`, ~150 KB) and **WAV** (16-bit & 24-bit, pure JS) encode directly without `ffmpeg.wasm`.
+- **FLAC** and **Opus** load `ffmpeg.wasm` (~25 MB on first run) for in-browser encoding.
 - Lets you customize Album, Artist, Album Artist, and Year before generating.
 
 ## Option 3: Regenerating Locally via CLI
@@ -55,4 +58,8 @@ node .\generate_album.mjs --help
 ## License
 
 - **Code (`generate_album.mjs`, `album_core.mjs`, `synth.worker.js`, `index.html`):** [MIT License](LICENSE)
-- **Generated Audio & Artwork (`*.mp3`, `*.flac`, `*.opus`, `cover.jpg`):** Dedicated to the public domain under **CC0 1.0 Universal** (no attribution required).
+- **Generated Audio & Artwork (`*.mp3`, `*.flac`, `*.opus`, `*.wav`, `cover.jpg`):** Dedicated to the public domain under **CC0 1.0 Universal** (no attribution required).
+- **Third-Party Runtime Dependencies (loaded at runtime, not bundled in this repo):**
+  - `ffmpeg` / `ffmpeg.wasm` (LGPL v2.1+ / GPL depending on build)
+  - `lamejs` (LGPL-3.0)
+  - `JSZip` (MIT / GPLv3)
