@@ -436,8 +436,8 @@
       });
       const baseURL = new URL('./vendor/ffmpeg', window.location.href).href;
       await ffmpeg.load({
-        coreURL: `${baseURL}/ffmpeg-core.js`,
-        wasmURL: `${baseURL}/ffmpeg-core.wasm`,
+        coreURL: `${baseURL}/ffmpeg-core.js?v=0.12.10`,
+        wasmURL: `${baseURL}/ffmpeg-core.wasm?v=0.12.10`,
       });
       ffmpegInstance = ffmpeg;
       appendLog('ffmpeg.wasm loaded.');
@@ -529,7 +529,7 @@
         albumFolder.file('cover.jpg', coverJpegBytes);
 
         if (ffmpeg) {
-          await ffmpeg.writeFile('cover.jpg', coverJpegBytes);
+          await ffmpeg.writeFile('cover.jpg', coverJpegBytes.slice());
         }
 
         const totalSteps = TRACKS.length;
@@ -599,8 +599,10 @@
         setProgress(100, `Done! Downloaded ${zipName}`);
         appendLog(`\nComplete! Downloaded ${zipName}.`);
       } catch (err) {
-        appendLog(`\nError: ${err.message}`);
-        statusText.textContent = `Error: ${err.message}`;
+        console.error(err);
+        const msg = err?.message || String(err);
+        appendLog(`\nError: ${msg}`);
+        statusText.textContent = `Error: ${msg}`;
       } finally {
         generateBtn.disabled = false;
       }
