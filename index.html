@@ -222,7 +222,7 @@
       </div>
 
       <div class="card">
-        <h2 class="section-title">1. Output Formats</h2>
+        <h2 class="section-title">1. Output Format</h2>
         <div class="formats" id="formatList"></div>
 
         <h2 class="section-title">2. Album Metadata</h2>
@@ -303,7 +303,7 @@
       const label = document.createElement('label');
       label.className = 'format-opt';
       label.innerHTML = `
-        <input type="checkbox" name="format" value="${fmt.id}" ${fmt.id === 'mp3' ? 'checked' : ''} />
+        <input type="radio" name="format" value="${fmt.id}" ${fmt.id === 'mp3' ? 'checked' : ''} />
         <div>
           <strong>${fmt.label} (.${fmt.ext})</strong>
           <span>${fmt.description}</span>
@@ -435,14 +435,14 @@
     }
 
     generateBtn.addEventListener('click', async () => {
-      const selectedIds = [...document.querySelectorAll('input[name="format"]:checked')].map((el) => el.value);
-      if (selectedIds.length === 0) {
-        alert('Please select at least one output format.');
+      const selectedEl = document.querySelector('input[name="format"]:checked');
+      if (!selectedEl) {
+        alert('Please select an output format.');
         return;
       }
-      const selectedFormats = selectedIds.map((id) => FORMATS[id]);
-      const needsFfmpeg = selectedFormats.some((f) => f.id === 'flac' || f.id === 'opus');
-      const needsLame = selectedFormats.some((f) => f.id === 'mp3');
+      const format = FORMATS[selectedEl.value];
+      const needsFfmpeg = format.id === 'flac' || format.id === 'opus';
+      const needsLame = format.id === 'mp3';
 
       const albumMeta = {
         ...ALBUM_META,
@@ -473,7 +473,7 @@
           await ffmpeg.writeFile('cover.jpg', coverJpegBytes);
         }
 
-        const totalSteps = TRACKS.length * selectedFormats.length;
+        const totalSteps = TRACKS.length;
         let completed = 0;
 
         for (let idx = 0; idx < TRACKS.length; idx++) {
@@ -490,35 +490,33 @@
             await ffmpeg.writeFile('input.f32', pcmBytes);
           }
 
-          for (const format of selectedFormats) {
-            const fileName = `${tr.disc}-${numStr} - ${tr.title}.${format.ext}`;
-            setProgress((completed / totalSteps) * 95 + 3, `Encoding ${fileName}…`);
+          const fileName = `${tr.disc}-${numStr} - ${tr.title}.${format.ext}`;
+          setProgress((completed / totalSteps) * 95 + 3, `Encoding ${fileName}…`);
 
-            let encoded;
-            if (format.ext === 'wav') {
-              encoded = encodeWav(pcmFloat32, format.bitDepth, format.sampleRate);
-            } else if (format.id === 'mp3') {
-              encoded = encodeMp3WithLame(pcmFloat32, tr, albumMeta, coverJpegBytes, Mp3Encoder);
-            } else {
-              const outName = `out.${format.ext}`;
-              const args = buildFfmpegTrackArgs(tr, format, {
-                inputPath: 'input.f32',
-                coverInputPath: 'cover.jpg',
-                outputPath: outName,
-                albumMeta,
-              });
-              const exitCode = await ffmpeg.exec(args);
-              if (exitCode !== 0) {
-                throw new Error(`ffmpeg failed on ${fileName} (exit code ${exitCode})`);
-              }
-              encoded = await ffmpeg.readFile(outName);
-              await ffmpeg.deleteFile(outName);
+          let encoded;
+          if (format.ext === 'wav') {
+            encoded = encodeWav(pcmFloat32, format.bitDepth, format.sampleRate);
+          } else if (format.id === 'mp3') {
+            encoded = encodeMp3WithLame(pcmFloat32, tr, albumMeta, coverJpegBytes, Mp3Encoder);
+          } else {
+            const outName = `out.${format.ext}`;
+            const args = buildFfmpegTrackArgs(tr, format, {
+              inputPath: 'input.f32',
+              coverInputPath: 'cover.jpg',
+              outputPath: outName,
+              albumMeta,
+            });
+            const exitCode = await ffmpeg.exec(args);
+            if (exitCode !== 0) {
+              throw new Error(`ffmpeg failed on ${fileName} (exit code ${exitCode})`);
             }
-
-            albumFolder.file(fileName, encoded);
-            completed++;
-            appendLog(`[${completed}/${totalSteps}] ${fileName} (${durStr} | ${tr.genre})`);
+            encoded = await ffmpeg.readFile(outName);
+            await ffmpeg.deleteFile(outName);
           }
+
+          albumFolder.file(fileName, encoded);
+          completed++;
+          appendLog(`[${completed}/${totalSteps}] ${fileName} (${durStr} | ${tr.genre})`);
 
           if (ffmpeg) {
             await ffmpeg.deleteFile('input.f32');
@@ -531,7 +529,7 @@
 
         setProgress(98, 'Building .zip archive…');
         const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
-        const zipName = `test-music-album-${selectedIds.join('-')}.zip`;
+        const zipName = `test-music-album-${format.id}.zip`;
         const url = URL.createObjectURL(zipBlob);
         const a = document.createElement('a');
         a.href = url;
