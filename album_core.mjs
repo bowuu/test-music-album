@@ -323,7 +323,7 @@ export function buildId3v23Tag(track, albumMeta = ALBUM_META, coverJpegBytes = n
 }
 
 // ============================================================================
-// COVER ART GENERATOR (1024x1024 Vinyl Record + Amber Ring + "ALBUM ART")
+// COVER ART GENERATOR (1024x1024 Deep Orange Backdrop + Vinyl + Luminous Ring + "ALBUM ART")
 // ============================================================================
 function sdSegment(px, py, ax, ay, bx, by) {
   const pax = px - ax, pay = py - ay;
@@ -406,8 +406,8 @@ export function renderCoverPixels(channels = 3) {
 
   const text = 'ALBUM ART';
   const kerning = 0.11;
-  const scale = 114;
-  const strokeRad = 0.062;
+  const scale = 98;
+  const strokeRad = 0.064;
   const glyphs = [];
   let cursor = 0;
   for (let i = 0; i < text.length; i++) {
@@ -418,64 +418,70 @@ export function renderCoverPixels(channels = 3) {
   }
   const textW = cursor * scale;
   const textOriginX = (W - textW) * 0.5;
-  const textOriginY = 455;
+  const textOriginY = 512 - scale * 0.5;
+
+  const R_VINYL = 342;
+  const R_LABEL = 132;
+  const R_RING = 334;
 
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       const dx = x - 512, dy = y - 512;
       const dist = Math.hypot(dx, dy);
 
-      // Lighter slate backdrop with top-left key light and corner vignette for strong vinyl contrast
-      const keyLight = clamp(1 - Math.hypot(x - 220, y - 180) / 1200, 0, 1);
-      const vignette = clamp(1 - Math.pow(dist / 800, 2) * 0.36, 0.58, 1);
-      let r = (34 + 38 * keyLight) * vignette;
-      let g = (38 + 41 * keyLight) * vignette;
-      let b = (45 + 46 * keyLight) * vignette;
+      // Deep burnt-orange backdrop with warm key light and corner vignette for crisp ring contrast
+      const keyLight = clamp(1 - Math.hypot(x - 240, y - 200) / 1100, 0, 1);
+      const centerGlow = Math.exp(-Math.pow(dist / 500, 2));
+      const vignette = clamp(1 - Math.pow(dist / 820, 2) * 0.38, 0.54, 1);
+      let r = (168 + 32 * keyLight + 24 * centerGlow) * vignette;
+      let g = (54 + 28 * keyLight + 18 * centerGlow) * vignette;
+      let b = (6 + 10 * keyLight + 6 * centerGlow) * vignette;
 
-      // Soft drop shadow behind vinyl record (R_outer = 446)
-      if (dist > 432 && dist < 508) {
-        const sh = Math.exp(-Math.pow((dist - 446) / 26, 2)) * 0.62;
-        r *= 1 - sh;
-        g *= 1 - sh;
+      // Grounding drop shadow behind vinyl record (offset slightly downward)
+      const sDist = Math.hypot(dx, dy - 8);
+      if (sDist > R_VINYL - 10 && sDist < R_VINYL + 64) {
+        const sh = Math.exp(-Math.pow((sDist - R_VINYL) / 24, 2)) * 0.56;
+        r *= 1 - sh * 0.85;
+        g *= 1 - sh * 0.95;
         b *= 1 - sh;
       }
 
-      // Vinyl record body (radius 446 — fills most of the 1024x1024 canvas)
-      if (dist <= 448) {
-        const edgeA = clamp((448 - dist) / 2.0, 0, 1);
-        let vr = 10, vg = 11, vb = 14;
+      // Vinyl record body
+      if (dist <= R_VINYL + 2) {
+        const edgeA = clamp((R_VINYL + 2 - dist) / 2.0, 0, 1);
+        let vr = 16, vg = 12, vb = 11;
 
-        // Moire-free broad track bands + anisotropic diagonal vinyl sheen
-        if (dist > 176 && dist < 436) {
+        // Moire-free broad track bands + anisotropic diagonal warm vinyl sheen
+        if (dist > R_LABEL && dist < R_VINYL - 10) {
           const ang = Math.atan2(dy, dx);
-          const trackBands = 0.5 + 0.5 * Math.sin(dist * 0.22 + 0.4 * Math.sin(dist * 0.06));
+          const trackBands = 0.5 + 0.5 * Math.sin(dist * 0.26 + 0.4 * Math.sin(dist * 0.07));
           const broadSheen =
             Math.pow(Math.abs(Math.sin(ang - 0.72)), 2.8) * 0.75 +
             Math.pow(Math.abs(Math.sin(ang - 0.34)), 7.0) * 0.42;
-          const grooveFade = clamp((dist - 176) / 14, 0, 1) * clamp((436 - dist) / 14, 0, 1);
-          const lum = (trackBands * 7 + (0.45 + 0.55 * trackBands) * broadSheen * 34) * grooveFade;
-          vr += lum * 1.00;
-          vg += lum * 1.03;
-          vb += lum * 1.10;
+          const grooveFade = clamp((dist - R_LABEL) / 12, 0, 1) * clamp((R_VINYL - 10 - dist) / 12, 0, 1);
+          const lum = (trackBands * 7 + (0.45 + 0.55 * trackBands) * broadSheen * 36) * grooveFade;
+          vr += lum * 1.15;
+          vg += lum * 0.88;
+          vb += lum * 0.72;
         }
 
         // Inner label & spindle detail
-        if (dist <= 176) {
-          const labelA = clamp((176 - dist) / 2.0, 0, 1);
-          let lr = 16 + 8 * keyLight;
-          let lg = 17 + 8 * keyLight;
-          let lb = 21 + 10 * keyLight;
-          const labelRing = Math.exp(-Math.pow((dist - 172) / 1.6, 2)) * 0.55;
-          lr += 42 * labelRing;
-          lg += 36 * labelRing;
-          lb += 28 * labelRing;
+        if (dist <= R_LABEL) {
+          const labelA = clamp((R_LABEL - dist) / 2.0, 0, 1);
+          let lr = 22 + 8 * keyLight;
+          let lg = 16 + 6 * keyLight;
+          let lb = 15 + 5 * keyLight;
+          const labelRing = Math.exp(-Math.pow((dist - (R_LABEL - 4)) / 1.6, 2)) * 0.65;
+          lr += 70 * labelRing;
+          lg += 44 * labelRing;
+          lb += 20 * labelRing;
 
-          if (dist < 22) {
-            const holeA = clamp((20 - dist) / 1.5, 0, 1);
-            const holeRim = Math.exp(-Math.pow((dist - 20) / 1.4, 2)) * 0.65;
-            lr = lr * (1 - holeA) + 6 * holeA + 55 * holeRim;
-            lg = lg * (1 - holeA) + 6 * holeA + 50 * holeRim;
-            lb = lb * (1 - holeA) + 8 * holeA + 44 * holeRim;
+          if (dist < 20) {
+            const holeA = clamp((18 - dist) / 1.5, 0, 1);
+            const holeRim = Math.exp(-Math.pow((dist - 18) / 1.4, 2)) * 0.65;
+            lr = lr * (1 - holeA) + 10 * holeA + 60 * holeRim;
+            lg = lg * (1 - holeA) + 7 * holeA + 42 * holeRim;
+            lb = lb * (1 - holeA) + 6 * holeA + 26 * holeRim;
           }
 
           vr = vr * (1 - labelA) + lr * labelA;
@@ -488,14 +494,14 @@ export function renderCoverPixels(channels = 3) {
         b = b * (1 - edgeA) + vb * edgeA;
       }
 
-      // Glowing amber/orange neon ring on the outer edge of the vinyl (R = 442)
-      const ringCore = Math.exp(-Math.pow((dist - 442) / 2.6, 2));
-      const ringMid  = Math.exp(-Math.pow((dist - 442) / 8.5, 2)) * 0.48;
-      const ringHalo = Math.exp(-Math.pow((dist - 442) / 30.0, 2)) * 0.20;
+      // High-contrast warm champagne-gold neon ring on the outer edge of the vinyl
+      const ringCore = Math.exp(-Math.pow((dist - R_RING) / 2.5, 2));
+      const ringMid  = Math.exp(-Math.pow((dist - R_RING) / 7.5, 2)) * 0.50;
+      const ringHalo = Math.exp(-Math.pow((dist - R_RING) / 22.0, 2)) * 0.22;
       const ringMix = clamp(ringCore + ringMid + ringHalo, 0, 1);
-      r = r * (1 - ringMix) + (248 + 7 * ringCore) * ringMix;
-      g = g * (1 - ringMix) + (170 + 52 * ringCore) * ringMix;
-      b = b * (1 - ringMix) + (58 + 96 * ringCore) * ringMix;
+      r = r * (1 - ringMix) + 255 * ringMix;
+      g = g * (1 - ringMix) + (210 + 38 * ringCore) * ringMix;
+      b = b * (1 - ringMix) + (115 + 105 * ringCore) * ringMix;
 
       // Bold "ALBUM ART" SDF text with soft drop shadow
       if (x >= textOriginX - 36 && x <= textOriginX + textW + 36 &&
@@ -503,7 +509,7 @@ export function renderCoverPixels(channels = 3) {
         const lx = (x - textOriginX) / scale;
         const ly = (y - textOriginY) / scale;
         const slx = lx;
-        const sly = (y - (textOriginY + 9)) / scale;
+        const sly = (y - (textOriginY + 8)) / scale;
 
         let minDist = 1e9;
         let minShad = 1e9;
@@ -518,8 +524,8 @@ export function renderCoverPixels(channels = 3) {
         }
 
         const shadPx = minShad * scale;
-        if (shadPx < 18) {
-          const sa = clamp(1 - shadPx / 18, 0, 1) * 0.72;
+        if (shadPx < 16) {
+          const sa = clamp(1 - shadPx / 16, 0, 1) * 0.72;
           r *= 1 - sa;
           g *= 1 - sa;
           b *= 1 - sa;
@@ -528,14 +534,14 @@ export function renderCoverPixels(channels = 3) {
         const distPx = minDist * scale;
         if (distPx < 1.5) {
           const ta = clamp(0.5 - distPx / 1.4, 0, 1);
-          const sheen = clamp(1 - ly * 0.14, 0.88, 1.0);
-          r = r * (1 - ta) + 248 * sheen * ta;
-          g = g * (1 - ta) + 244 * sheen * ta;
-          b = b * (1 - ta) + 236 * sheen * ta;
+          const sheen = clamp(1 - ly * 0.14, 0.90, 1.0);
+          r = r * (1 - ta) + 252 * sheen * ta;
+          g = g * (1 - ta) + 247 * sheen * ta;
+          b = b * (1 - ta) + 239 * sheen * ta;
         }
       }
 
-      const grain = (rand() - 0.5) * 4.5;
+      const grain = (rand() - 0.5) * 4.0;
       const idx = (y * W + x) * channels;
       out[idx]     = clamp(Math.round(r + grain), 0, 255);
       out[idx + 1] = clamp(Math.round(g + grain), 0, 255);
