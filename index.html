@@ -568,7 +568,7 @@
               // libopus in prebuilt @ffmpeg/core WASM crashes with memory access out of bounds;
               // use FFmpeg's built-in opus encoder in the browser while keeping libopus for CLI.
               const browserFormat = format.id === 'opus'
-                ? { ...format, codecArgs: ['-c:a', 'opus', '-strict', '-2', '-b:a', '192k'] }
+                ? { ...format, codecArgs: ['-c:a', 'opus', '-strict', '-2', '-b:a', '128k'] }
                 : format;
               const args = buildFfmpegTrackArgs(tr, browserFormat, {
                 inputPath: 'input.f32',
