@@ -5,7 +5,7 @@
  * - Generates flat multi-disc Plex folder layout, .plexignore, 1024x1024 cover.jpg,
  *   and 10 distinct multi-section synthesized tracks (1:25-1:43 each) with loudnorm (-14 LUFS)
  *   and metadata tags in your choice of MP3 V0 (--format mp3), FLAC (--format flac),
- *   or 192 kbps Opus (--format opus).
+ *   or 128 kbps Opus (--format opus).
  */
 
 import fs from 'node:fs';
@@ -342,7 +342,7 @@ async function generateCoverArt(coverPath, backend, projectRoot) {
 async function encodeTrack(track, pcmFloat32, coverPath, outPath, format, backend, projectRoot) {
   if (backend === 'wasm') {
     const wasmFormat = format.id === 'opus'
-      ? { ...format, codecArgs: ['-c:a', 'opus', '-strict', '-2', '-b:a', '192k'] }
+      ? { ...format, codecArgs: ['-c:a', 'opus', '-strict', '-2', '-b:a', '128k'] }
       : format;
     await runFfmpegWasmAtomic(
       projectRoot,

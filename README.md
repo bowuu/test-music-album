@@ -27,7 +27,7 @@ Don't want to wait for browser generation? Grab ready-made `.zip` files for ever
 - **Format Choices:**
   - **MP3 (`~256 kbps` / V0)** — 44.1 kHz stereo with ID3v2.3 tags and embedded cover art; best all-around compatibility.
   - **FLAC (`16-bit`, `~800 kbps`)** — 44.1 kHz lossless stereo (compression level 5) with Vorbis tags and embedded cover art.
-  - **Opus (`192 kbps`)** — 48 kHz modern, compact high-efficiency stereo with Vorbis tags and folder `cover.jpg`.
+  - **Opus (`128 kbps`)** — 48 kHz modern, compact high-efficiency stereo with Vorbis tags and folder `cover.jpg`.
   - **WAV (`16-bit`, `1411 kbps`)** — 44.1 kHz uncompressed stereo PCM with folder `cover.jpg`.
 
 ## For Developers (Command-Line Usage)

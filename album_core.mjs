@@ -29,13 +29,13 @@ export const FORMATS = {
   },
   opus: {
     id: 'opus',
-    label: 'Opus 192 kbps',
-    description: '48 kHz stereo Opus at 192 kbps VBR (libopus, folder cover.jpg)',
+    label: 'Opus 128 kbps',
+    description: '48 kHz stereo Opus at 128 kbps VBR (libopus, folder cover.jpg)',
     ext: 'opus',
     sampleRate: 48000,
     embedCover: false,
     tagStyle: 'vorbis',
-    codecArgs: ['-c:a', 'libopus', '-b:a', '192k', '-vbr', 'on'],
+    codecArgs: ['-c:a', 'libopus', '-b:a', '128k', '-vbr', 'on'],
   },
   wav: {
     id: 'wav',
