@@ -64,17 +64,17 @@ export const ALBUM_META = {
 // ============================================================================
 export const TRACKS = [
   // Disc 1
-  { disc: 1, num: 1, title: 'Pop Track',       genre: 'Pop',               style: 'pop',       bpm: 118, bars: [4, 12, 12, 8, 8, 4],  root: 57, scale: 'major' },
-  { disc: 1, num: 2, title: 'Rock Track',      genre: 'Rock',              style: 'rock',      bpm: 124, bars: [4, 12, 12, 8, 8, 4],  root: 52, scale: 'minor' },
-  { disc: 1, num: 3, title: 'Country Track',   genre: 'Country',           style: 'country',   bpm: 104, bars: [4, 8, 8, 4, 8, 4],    root: 55, scale: 'major' },
-  { disc: 1, num: 4, title: 'Latin Track',     genre: 'Latin Music',       style: 'latin',     bpm: 96,  bars: [4, 8, 8, 4, 8, 4],    root: 50, scale: 'minor' },
+  { disc: 1, num: 1, title: 'Pop Track',       genre: 'Pop',               style: 'pop',       bpm: 120, bars: [4, 12, 12, 8, 8, 4],  root: 57, scale: 'major' },
+  { disc: 1, num: 2, title: 'Rock Track',      genre: 'Rock',              style: 'rock',      bpm: 128, bars: [4, 12, 12, 8, 8, 4],  root: 52, scale: 'minor' },
+  { disc: 1, num: 3, title: 'Country Track',   genre: 'Country',           style: 'country',   bpm: 112, bars: [4, 8, 12, 4, 12, 4],  root: 55, scale: 'major' },
+  { disc: 1, num: 4, title: 'Latin Track',     genre: 'Latin Music',       style: 'latin',     bpm: 110, bars: [4, 8, 12, 4, 12, 4],  root: 50, scale: 'minor' },
   { disc: 1, num: 5, title: 'EDM Track',       genre: 'EDM',               style: 'edm',       bpm: 128, bars: [4, 12, 12, 8, 12, 4], root: 53, scale: 'minor' },
   // Disc 2
-  { disc: 2, num: 1, title: 'House Track',     genre: 'House',             style: 'house',     bpm: 124, bars: [4, 12, 12, 8, 12, 4], root: 57, scale: 'minor' },
-  { disc: 2, num: 2, title: 'Metal Track',     genre: 'Metal / Hard Rock', style: 'metal',     bpm: 162, bars: [4, 16, 16, 8, 16, 4], root: 50, scale: 'phrygian' },
-  { disc: 2, num: 3, title: 'Jazz Track',      genre: 'Jazz',              style: 'jazz',      bpm: 126, bars: [4, 8, 12, 8, 12, 4],  root: 58, scale: 'major' },
-  { disc: 2, num: 4, title: 'Classical Track', genre: 'Classical',         style: 'classical', bpm: 76,  bars: [4, 6, 6, 4, 6, 4],    root: 55, scale: 'minor' },
-  { disc: 2, num: 5, title: 'Folk Track',      genre: 'Folk',              style: 'folk',      bpm: 98,  bars: [4, 8, 8, 4, 8, 4],    root: 48, scale: 'major' },
+  { disc: 2, num: 1, title: 'House Track',     genre: 'House',             style: 'house',     bpm: 126, bars: [4, 12, 12, 8, 12, 4], root: 57, scale: 'minor' },
+  { disc: 2, num: 2, title: 'Metal Track',     genre: 'Metal / Hard Rock', style: 'metal',     bpm: 166, bars: [4, 16, 16, 8, 16, 4], root: 50, scale: 'phrygian' },
+  { disc: 2, num: 3, title: 'Jazz Track',      genre: 'Jazz',              style: 'jazz',      bpm: 132, bars: [4, 8, 12, 8, 12, 4],  root: 58, scale: 'major' },
+  { disc: 2, num: 4, title: 'Classical Track', genre: 'Classical',         style: 'classical', bpm: 88,  bars: [4, 8, 8, 4, 8, 4],    root: 55, scale: 'minor' },
+  { disc: 2, num: 5, title: 'Folk Track',      genre: 'Folk',              style: 'folk',      bpm: 108, bars: [4, 8, 12, 4, 8, 4],   root: 48, scale: 'major' },
 ];
 
 const SCALES = {
@@ -580,13 +580,21 @@ function extScaleNote(root, scaleName, deg, octOffset = 0) {
 function voiceLeadChord(notes, centerMidi, minMidi = 45, maxMidi = 78) {
   const voiced = notes.map((m) => {
     let x = m;
-    while (x < centerMidi - 6) x += 12;
-    while (x > centerMidi + 6) x -= 12;
+    while (x < centerMidi - 7) x += 12;
+    while (x > centerMidi + 7) x -= 12;
     while (x < minMidi) x += 12;
     while (x > maxMidi) x -= 12;
     return x;
   });
-  return [...new Set(voiced)].sort((a, b) => a - b);
+  const sorted = [...new Set(voiced)].sort((a, b) => a - b);
+  // Avoid crunchy internal minor-2nd clusters when extensions fold next to chord tones
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i] - sorted[i - 1] === 1) {
+      if (sorted[i] + 12 <= maxMidi + 6) sorted[i] += 12;
+      else if (sorted[i - 1] - 12 >= minMidi - 3) sorted[i - 1] -= 12;
+    }
+  }
+  return [...new Set(sorted)].sort((a, b) => a - b);
 }
 
 function buildQualityChord(rootMidi, quality = 'triad') {
@@ -596,8 +604,8 @@ function buildQualityChord(rootMidi, quality = 'triad') {
     quality === 'm7'    ? [0, 3, 7, 10] :
     quality === 'm9'    ? [3, 7, 10, 14] : // rootless minor 9th
     quality === '7'     ? [0, 4, 7, 10] :
-    quality === '13'    ? [4, 9, 10, 14] : // rootless dom 13th (3-13-b7-9)
-    quality === '7b9'   ? [4, 10, 13, 16] : // altered dom (3-b7-b9-#9/3)
+    quality === '13'    ? [4, 10, 14, 21] : // open rootless dom 13th (3-b7-9-13)
+    quality === '7b9'   ? [4, 7, 10, 13] : // altered dom (3-5-b7-b9)
     quality === 'm7b5'  ? [0, 3, 6, 10] :
     quality === 'dim7'  ? [0, 3, 6, 9] :
     quality === 'power' ? [0, 7, 12] :
@@ -790,10 +798,12 @@ function addKick(bufs, start, amp, style = 'acoustic', triggerSidechain = false,
   const beaterBp = createBiquad('bandpass', beaterFc, 1.35);
   const boxCut = (style === 'acoustic' || style === 'metal') ? createBiquad('peaking', 310, 1.4, -4.5) : null;
 
+  const relSamples = Math.min(Math.floor(0.014 * SR), Math.floor(n * 0.25));
   let phase = 0;
   for (let i = 0; i < n; i++) {
     const t = i / SR;
     const atk = Math.min(1, t / 0.0014);
+    const rel = i > n - relSamples ? (n - i) / Math.max(1, relSamples) : 1;
     const freq = endFreq + (startFreq - endFreq) * Math.exp(-t * sweepRate);
     phase += (2 * Math.PI * freq) / SR;
     const body = Math.sin(phase) * Math.exp(-t * decay);
@@ -803,7 +813,7 @@ function addKick(bufs, start, amp, style = 'acoustic', triggerSidechain = false,
       const skinPulse = Math.exp(-t * 280);
       beater = beaterBp(nz * skinPulse + Math.sin(2 * Math.PI * 195 * t) * skinPulse * 0.45) * beaterAmp;
     }
-    let s = (body + beater) * atk * amp;
+    let s = (body + beater) * atk * rel * amp;
     if (boxCut) s = boxCut(s);
     if (style === 'house909' || style === 'edm' || style === 'metal') {
       s = Math.tanh(s * 1.18) * 0.90;
@@ -831,12 +841,14 @@ function addSnare(bufs, start, amp, rand, style = 'acoustic', revSend = 0.22, pa
   if (n <= 0 || s0 < 0) return;
 
   const [gL, gR] = panGains(pan);
+  const relEdge = Math.min(Math.floor(0.010 * SR), Math.floor(n * 0.25));
 
   if (style === 'clave') {
     for (let i = 0; i < n; i++) {
       const t = i / SR;
-      const atk = Math.min(1, t / 0.0005);
-      const s = (Math.sin(2 * Math.PI * 2240 * t) * 0.60 + Math.sin(2 * Math.PI * 3390 * t) * 0.40) * Math.exp(-t * 98) * atk * amp;
+      const atk = Math.min(1, t / 0.0006);
+      const rel = i > n - relEdge ? (n - i) / Math.max(1, relEdge) : 1;
+      const s = (Math.sin(2 * Math.PI * 2240 * t) * 0.60 + Math.sin(2 * Math.PI * 3390 * t) * 0.40) * Math.exp(-t * 98) * atk * rel * amp;
       bufs.L[s0 + i] += s * gL;
       bufs.R[s0 + i] += s * gR;
       bufs.revL[s0 + i] += s * gL * revSend;
@@ -854,13 +866,14 @@ function addSnare(bufs, start, amp, rand, style = 'acoustic', revSend = 0.22, pa
     for (let i = 0; i < n; i++) {
       const t = i / SR;
       const atk = Math.min(1, t / 0.0018);
+      const rel = i > n - relEdge ? (n - i) / Math.max(1, relEdge) : 1;
       const f = fBase + fDrop * Math.exp(-t * 54);
       ph1 += (2 * Math.PI * f) / SR;
       const nz = rand() * 2 - 1;
       const slapNz = bpSlap(nz);
       const slap = style === 'congaSlap' ? slapNz * Math.exp(-t * 72) * 0.85 : slapNz * Math.exp(-t * 115) * 0.25;
       const skin = (Math.sin(ph1) * 0.82 + Math.sin(ph1 * 1.59) * 0.24 * Math.exp(-t * 25)) * Math.exp(-t * dec);
-      const s = Math.tanh((skin + slap) * 1.2) * atk * amp;
+      const s = Math.tanh((skin + slap) * 1.2) * atk * rel * amp;
       bufs.L[s0 + i] += s * gL;
       bufs.R[s0 + i] += s * gR;
       bufs.revL[s0 + i] += s * gL * revSend;
@@ -875,13 +888,15 @@ function addSnare(bufs, start, amp, rand, style = 'acoustic', revSend = 0.22, pa
     const hpC = createBiquad('highpass', 580, 0.707);
     for (let i = 0; i < n; i++) {
       const t = i / SR;
+      const atk = Math.min(1, t / 0.0008);
+      const rel = i > n - relEdge ? (n - i) / Math.max(1, relEdge) : 1;
       const nL = rand() * 2 - 1;
       const nR = rand() * 2 - 1;
       const b1 = Math.exp(-t * 145);
       const b2 = t > 0.010 ? Math.exp(-(t - 0.010) * 145) : 0;
       const b3 = t > 0.020 ? Math.exp(-(t - 0.020) * 145) : 0;
       const tail = t > 0.028 ? Math.exp(-(t - 0.028) * 21) * 0.68 : 0;
-      const env = (b1 + b2 + b3 + tail) * 0.72 * amp;
+      const env = (b1 + b2 + b3 + tail) * 0.72 * atk * rel * amp;
       const sL = hpC(bpL(nL)) * env * (gL * 0.85 + gR * 0.15);
       const sR = hpC(bpR(nR)) * env * (gR * 0.85 + gL * 0.15);
       bufs.L[s0 + i] += sL;
@@ -899,6 +914,8 @@ function addSnare(bufs, start, amp, rand, style = 'acoustic', revSend = 0.22, pa
 
   for (let i = 0; i < n; i++) {
     const t = i / SR;
+    const atk = Math.min(1, t / 0.0008);
+    const rel = i > n - relEdge ? (n - i) / Math.max(1, relEdge) : 1;
     const noise = rand() * 2 - 1;
     let s = 0;
 
@@ -906,14 +923,14 @@ function addSnare(bufs, start, amp, rand, style = 'acoustic', revSend = 0.22, pa
       const nPop = wireBp(noise) * Math.exp(-t * 170) * 0.65;
       const fSnap = 1750 + 550 * Math.exp(-t * 210);
       const wood = (Math.sin(2 * Math.PI * fSnap * t) * 0.45 + Math.sin(2 * Math.PI * 890 * t) * 0.25) * Math.exp(-t * 95);
-      s = (wood + nPop) * amp;
+      s = (wood + nPop) * atk * rel * amp;
     } else if (style === 'rim') {
       ph1 += (2 * Math.PI * (toneF + 140 * Math.exp(-t * 190))) / SR;
       const stick = (Math.sin(ph1) * 0.52 + Math.sin(ph1 * 2.12) * 0.34 + Math.sin(ph1 * 3.85) * 0.18 * Math.exp(-t * 90));
-      s = (stick + wireBp(noise) * 0.28) * Math.exp(-t * 62) * amp;
+      s = (stick + wireBp(noise) * 0.28) * Math.exp(-t * 62) * atk * rel * amp;
     } else if (style === 'brush') {
-      const stir = Math.sin(Math.min(1, t / 0.026) * Math.PI * 0.5) * Math.exp(-t * 26);
-      s = (wireBp(noise) * 0.72 + wireAir(noise) * 0.28) * stir * 0.58 * amp;
+      const stir = Math.sin(Math.min(1, t / 0.022) * Math.PI * 0.5) * Math.exp(-t * 26);
+      s = (wireBp(noise) * 0.72 + wireAir(noise) * 0.28) * stir * 0.58 * rel * amp;
     } else {
       ph1 += (2 * Math.PI * (toneF + 105 * Math.exp(-t * 58))) / SR;
       const m1 = Math.sin(ph1) * 0.54;
@@ -924,7 +941,7 @@ function addSnare(bufs, start, amp, rand, style = 'acoustic', revSend = 0.22, pa
       const wireDecay = style === 'metal' ? 16 : style === 'country' ? 21 : 17;
       const crack = style === 'metal' ? Math.exp(-t * 115) * 0.35 : 0;
       const wires = (wireBp(noise) * 0.78 + wireAir(noise) * 0.32) * wireAttack * (Math.exp(-t * wireDecay) + crack) * (style === 'metal' ? 1.05 : 0.85);
-      s = Math.tanh((body + wires) * 1.24) * amp;
+      s = Math.tanh((body + wires) * 1.24) * atk * rel * amp;
     }
 
     bufs.L[s0 + i] += s * gL;
@@ -951,13 +968,15 @@ function addCymbal(bufs, start, amp, style = 'hatClosed', rand, pan = 0.15, revS
 
   if (style === 'cowbell') {
     const bp = createBiquad('bandpass', 720, 0.9);
+    const relCow = Math.min(Math.floor(0.012 * SR), Math.floor(n * 0.25));
     for (let i = 0; i < n; i++) {
       const t = i / SR;
       const atk = Math.min(1, t / 0.0008);
+      const rel = i > n - relCow ? (n - i) / Math.max(1, relCow) : 1;
       const click = (rand() * 2 - 1) * Math.exp(-t * 220) * 0.25;
       const m1 = Math.sin(2 * Math.PI * 545 * t);
       const m2 = Math.sin(2 * Math.PI * 816 * t);
-      const s = Math.tanh(bp(m1 * 0.55 + m2 * 0.50 + click) * 1.55) * Math.exp(-t * 24) * atk * amp;
+      const s = Math.tanh(bp(m1 * 0.55 + m2 * 0.50 + click) * 1.55) * Math.exp(-t * 24) * atk * rel * amp;
       bufs.L[s0 + i] += s * gL;
       bufs.R[s0 + i] += s * gR;
       bufs.revL[s0 + i] += s * gL * revSend;
@@ -974,14 +993,14 @@ function addCymbal(bufs, start, amp, style = 'hatClosed', rand, pan = 0.15, revS
     style === 'tambourine' ? 24 :
     style === 'shaker' ? 36 : 58;
 
-  // High-frequency inharmonic bronze shimmer cluster (> 2.4 kHz, never bell-like low-mid sines!)
+  // High-frequency inharmonic bronze shimmer cluster (band-limited sines avoid Nyquist square aliasing!)
   const freqs =
     style === 'crash'      ? [2380, 3140, 4190, 5620, 7480, 9310] :
     style === 'jazzRide'   ? [2840, 3760, 4890, 6310, 8140] :
-    style === 'tambourine' ? [4200, 5850, 7900, 10200] :
-                             [3650, 4920, 6480, 8390, 10650];
+    style === 'tambourine' ? [4200, 5850, 7900, 9800] :
+                             [3650, 4920, 6480, 8390, 9650];
 
-  const hp = createBiquad('highpass', style === 'crash' ? 1950 : style === 'jazzRide' ? 1650 : style === 'tambourine' ? 3800 : style === 'shaker' ? 3600 : 5000, 0.707);
+  const hp = createBiquad('highpass', style === 'crash' ? 1950 : style === 'jazzRide' ? 1750 : style === 'tambourine' ? 3800 : style === 'shaker' ? 3600 : 5000, 0.707);
   const lp = createBiquad('lowpass', style === 'jazzRide' ? 9200 : style === 'shaker' ? 8400 : 12200, 0.707);
   const fLen = freqs.length;
   const phs = new Float64Array(fLen);
@@ -994,6 +1013,7 @@ function addCymbal(bufs, start, amp, style = 'hatClosed', rand, pan = 0.15, revS
 
   for (let i = 0; i < n; i++) {
     const t = i / SR;
+    const atk = Math.min(1, t / 0.0008);
     const nz = rand() * 2 - 1;
     let metal = 0;
     if (style !== 'shaker' && style !== 'hatFoot') {
@@ -1001,18 +1021,18 @@ function addCymbal(bufs, start, amp, style = 'hatClosed', rand, pan = 0.15, revS
         let pk = phs[k] + incs[k];
         if (pk >= 1) pk -= 1;
         phs[k] = pk;
-        metal += (pk < 0.5 ? 0.12 : -0.12);
+        metal += Math.sin(2 * Math.PI * pk) * 0.18;
       }
     }
 
     const raw =
       style === 'shaker' ? nz :
       style === 'hatFoot' ? nz * 0.92 :
-      style === 'jazzRide' ? nz * 0.54 + metal * 0.46 :
+      style === 'jazzRide' ? nz * 0.56 + metal * 0.44 :
       nz * 0.72 + metal * 0.30;
 
     const filtered = lp(hp(raw));
-    let env = Math.exp(-t * decay);
+    let env = Math.exp(-t * decay) * atk;
     if (style === 'shaker' || style === 'tambourine') {
       env *= Math.sin(Math.min(1, t / 0.010) * Math.PI * 0.5);
     }
@@ -1020,14 +1040,14 @@ function addCymbal(bufs, start, amp, style = 'hatClosed', rand, pan = 0.15, revS
 
     let ping = 0;
     if (style === 'jazzRide') {
-      // Audible vintage bronze stick tip + shimmering ride partials ("ding, ding-da-ding")
+      // Crisp wooden stick tip on bronze ride without pitched low-mid bell ringing
       ping = (
-        Math.sin(2 * Math.PI * 1180 * t) * 0.34 * Math.exp(-t * 28) +
-        Math.sin(2 * Math.PI * 2460 * t) * 0.42 * Math.exp(-t * 42) +
-        Math.sin(2 * Math.PI * 3590 * t) * 0.32 * Math.exp(-t * 68)
-      ) * 0.58;
+        Math.sin(2 * Math.PI * 2120 * t) * 0.34 * Math.exp(-t * 62) +
+        Math.sin(2 * Math.PI * 3290 * t) * 0.42 * Math.exp(-t * 78) +
+        Math.sin(2 * Math.PI * 4680 * t) * 0.30 * Math.exp(-t * 98)
+      ) * 0.48 * atk;
     } else if (style === 'crash') {
-      ping = (Math.sin(2 * Math.PI * 2550 * t) * 0.36 + nz * 0.42) * Math.exp(-t * 60) * 0.28;
+      ping = (Math.sin(2 * Math.PI * 2550 * t) * 0.32 + nz * 0.38) * Math.exp(-t * 65) * 0.24 * atk;
     }
 
     const s = (filtered * env + ping) * amp;
@@ -1046,15 +1066,17 @@ function addTom(bufs, start, amp, pitchHz = 115, pan = 0, revSend = 0.24) {
   if (n <= 0 || s0 < 0) return;
 
   const [gL, gR] = panGains(pan);
+  const relSamples = Math.min(Math.floor(0.012 * SR), Math.floor(n * 0.25));
   let phase = 0;
   for (let i = 0; i < n; i++) {
     const t = i / SR;
     const f = pitchHz * (1 + 0.68 * Math.exp(-t * 34));
     phase += (2 * Math.PI * f) / SR;
     const atk = Math.min(1, t / 0.0016);
+    const rel = i > n - relSamples ? (n - i) / Math.max(1, relSamples) : 1;
     const body = Math.sin(phase) * 0.84 + Math.sin(phase * 1.59) * 0.22 * Math.exp(-t * 24);
     const stick = Math.sin(2 * Math.PI * (pitchHz * 4.8) * t) * Math.exp(-t * 150) * 0.18;
-    const s = Math.tanh((body + stick) * 1.15) * Math.exp(-t * 10.2) * atk * amp;
+    const s = Math.tanh((body + stick) * 1.15) * Math.exp(-t * 10.2) * atk * rel * amp;
     bufs.L[s0 + i] += s * gL;
     bufs.R[s0 + i] += s * gR;
     if (revSend > 0) {
@@ -1064,28 +1086,26 @@ function addTom(bufs, start, amp, pitchHz = 115, pan = 0, revSend = 0.24) {
   }
 }
 
-function addRiser(bufs, start, durSec, amp, rand, pan = 0, revSend = 0.42) {
+function addRiser(bufs, start, durSec, amp, rand, pan = 0, revSend = 0.28) {
   const s0 = Math.floor(start);
   const n = Math.min(Math.floor(durSec * SR), bufs.len - s0);
   if (n <= 0 || s0 < 0) return;
 
   let lpL = 0, bpL = 0, lpR = 0, bpR = 0;
-  let pitchPh = 0;
+  const relSamples = Math.min(Math.floor(0.035 * SR), Math.floor(n * 0.25));
   for (let i = 0; i < n; i++) {
     const u = i / n;
     const nzL = rand() * 2 - 1;
     const nzR = rand() * 2 - 1;
-    const fc = 200 + 8200 * Math.pow(u, 2.5);
-    const f = clamp(2 * Math.sin((Math.PI * fc) / SR), 0.01, 0.85);
-    bpL += f * (nzL - lpL - 0.52 * bpL); lpL += f * bpL;
-    bpR += f * (nzR - lpR - 0.52 * bpR); lpR += f * bpR;
-    const toneF = 220 * Math.pow(2, u * 2.0);
-    const dt = toneF / SR;
-    pitchPh += dt; if (pitchPh >= 1) pitchPh -= 1;
-    const sweepTone = (2 * pitchPh - 1 - polyBlep(pitchPh, dt)) * 0.24 * Math.pow(u, 1.8);
-    const env = Math.pow(u, 2.0) * (i > n - 600 ? (n - i) / 600 : 1);
-    const sL = ((lpL * 0.5 + bpL * 0.5) * 0.85 + sweepTone) * env * amp;
-    const sR = ((lpR * 0.5 + bpR * 0.5) * 0.85 - sweepTone * 0.6) * env * amp;
+    const fc = 300 + 4900 * Math.pow(u, 2.2);
+    const f = clamp(2 * Math.sin((Math.PI * fc) / SR), 0.01, 0.72);
+    bpL += f * (nzL - lpL - 0.68 * bpL); lpL += f * bpL;
+    bpR += f * (nzR - lpR - 0.68 * bpR); lpR += f * bpR;
+    const atk = Math.min(1, i / (0.04 * SR));
+    const rel = i > n - relSamples ? (n - i) / Math.max(1, relSamples) : 1;
+    const env = Math.pow(u, 1.8) * atk * rel;
+    const sL = (lpL * 0.45 + bpL * 0.55) * env * amp;
+    const sR = (lpR * 0.45 + bpR * 0.55) * env * amp;
     bufs.L[s0 + i] += sL;
     bufs.R[s0 + i] += sR;
     bufs.revL[s0 + i] += sL * revSend;
@@ -1101,7 +1121,7 @@ function addBass(bufs, start, durSec, freq, amp, style = 'synthBass', rand = nul
   const n = Math.min(Math.floor(durSec * SR), bufs.len - s0);
   if (n <= 0 || s0 < 0) return;
 
-  let ph = 0, phDet = 0.37;
+  let ph = 0, phDet = 0;
   let lp = 0, bp = 0, nzLp = 0;
   const fStart = glideFromFreq > 0 ? glideFromFreq : freq;
   const outL = triggerDuck ? bufs.scL : bufs.L;
@@ -1140,7 +1160,7 @@ function addBass(bufs, start, durSec, freq, amp, style = 'synthBass', rand = nul
       phDet += (instF * 1.003) / SR; if (phDet >= 1) phDet -= 1;
       const perc = Math.sin(w * 4) * Math.exp(-t * 48) * 0.34 + Math.sin(w * 3) * Math.exp(-t * 32) * 0.28;
       const fund = Math.sin(w) * 0.84 + Math.sin(w * 2) * 0.38 * Math.exp(-t * 6.0);
-      const upperSide = Math.sin(2 * Math.PI * phDet * 2) * Math.exp(-t * 6.5) * 0.16;
+      const upperSide = Math.sin(2 * Math.PI * phDet * 2) * Math.exp(-t * 6.5) * 0.16 * atk * rel;
       const core = Math.tanh((fund + perc) * 1.2) * atk * rel * Math.exp(-t * 3.8) * amp;
       sL = core + upperSide * amp;
       sR = core - upperSide * amp;
@@ -1165,7 +1185,8 @@ function addBass(bufs, start, durSec, freq, amp, style = 'synthBass', rand = nul
       const s = (Math.tanh(lp * gritDrive) * 0.74 + subClean) * atk * rel * Math.exp(-t * 1.75) * amp;
       sL = s; sR = s;
     } else {
-      phDet += (instF * 1.004) / SR; if (phDet >= 1) phDet -= 1;
+      const dtDet = (instF * 1.004) / SR;
+      phDet += dtDet; if (phDet >= 1) phDet -= 1;
       const saw = 2 * ph - 1 - polyBlep(ph, dt);
       const fc = clamp(185 + 1850 * Math.exp(-t * 11), 80, 4200);
       const svfF = clamp(2 * Math.sin((Math.PI * fc) / SR), 0.008, 0.78);
@@ -1173,7 +1194,7 @@ function addBass(bufs, start, durSec, freq, amp, style = 'synthBass', rand = nul
       const hp = raw - lp - 0.58 * bp;
       bp += svfF * hp;
       lp += svfF * bp;
-      const wide = (2 * phDet - 1) * 0.14 * Math.exp(-t * 6);
+      const wide = (2 * phDet - 1 - polyBlep(phDet, dtDet)) * 0.12 * Math.exp(-t * 6) * atk * rel;
       const s = Math.tanh(lp * 1.2) * atk * rel * Math.exp(-t * 2.2) * amp;
       sL = s + wide * amp;
       sR = s - wide * amp;
@@ -1222,6 +1243,7 @@ function addGuitarNote(bufs, start, durSec, freq, amp, rand, pan = 0, style = 'a
   const rawBlend =
     style === 'palmMute'  ? 0.16 :
     style === 'nylon'     ? 0.44 :
+    style === 'mandolin'  ? 0.22 :
     style === 'distorted' ? 0.032 :
     style === 'twang'     ? 0.16 : 0.38;
   const blend = style === 'distorted'
@@ -1230,18 +1252,21 @@ function addGuitarNote(bufs, start, durSec, freq, amp, rand, pan = 0, style = 'a
   const keep = 1 - blend;
 
   const hasBend = bendSemis !== 0 || vibDepth > 0;
-  const initPeriod = SR / freq + blend;
+  const useDisp = style === 'distorted' || style === 'palmMute';
+  const dispCoeff = style === 'distorted' ? -0.22 : -0.14;
+  // Compensate DC phase delay of dispersion allpass ((1 - c) / (1 + c)) so lead solos stay dead-on in tune!
+  const dispDelay = useDisp ? (1 - dispCoeff) / (1 + dispCoeff) : 0;
+  const initPeriod = SR / freq + blend - dispDelay;
   const N = Math.max(2, Math.floor(initPeriod - 0.25));
   const frac = initPeriod - N;
   const apCoeff = (1 - frac) / (1 + frac);
-  const useDisp = style === 'distorted' || style === 'palmMute';
-  const dispCoeff = style === 'distorted' ? -0.22 : -0.14;
 
   const rawEx = new Float32Array(N);
   let exLp = 0;
   const exCut =
     style === 'nylon'     ? 0.26 :
     style === 'acoustic'  ? 0.48 :
+    style === 'mandolin'  ? 0.68 :
     style === 'palmMute'  ? 0.72 :
     style === 'twang'     ? 0.66 :
     style === 'distorted' ? 0.94 : 0.72;
@@ -1286,18 +1311,19 @@ function addGuitarNote(bufs, start, durSec, freq, amp, rand, pan = 0, style = 'a
   let apPrevIn = 0, apPrevOut = 0, dispPrevIn = 0, dispPrevOut = 0, palmEnv = 1.0;
 
   const writeSample = (i, val) => {
+    const atk = i < 48 ? i / 48 : 1;
     const rel = i > n - 800 ? (n - i) / 800 : 1;
-    let rawS = val * rel;
+    let rawS = val * atk * rel;
     if (isPalm) {
       palmEnv *= palmCut;
       const t = i / SR;
-      if (t < 0.055) {
-        const chugBody = Math.sin(2 * Math.PI * Math.min(freq, 128) * t) * Math.exp(-t * 38) * 0.48;
-        const pickSnap = (rand() * 2 - 1) * Math.exp(-t * 175) * 0.34;
+      if (t < 0.045) {
+        const chugBody = Math.sin(2 * Math.PI * Math.min(freq, 110) * t) * Math.exp(-t * 48) * 0.16 * atk;
+        const pickSnap = (rand() * 2 - 1) * Math.exp(-t * 175) * 0.24 * atk;
         rawS += chugBody + pickSnap;
       }
     } else if (style === 'distorted' && i < 700) {
-      rawS += (rand() * 2 - 1) * Math.exp(-((i / SR) * 210)) * 0.36;
+      rawS += (rand() * 2 - 1) * Math.exp(-((i / SR) * 210)) * 0.26 * atk;
     } else if (style === 'twang') {
       // Smooth warm Fender Twin combo speaker rolloff (2-pole LP ~3.6kHz, zero harpsichord ice!)
       twangLp1 += 0.36 * (rawS - twangLp1);
@@ -1408,11 +1434,11 @@ function addPianoNote(bufs, start, durSec, freq, amp, pan = 0, style = 'grand', 
       const t = i / SR;
       const atk = Math.min(1, t / 0.0045);
       const rel = i > n - 1200 ? (n - i) / 1200 : 1;
-      const tine = Math.sin(2 * Math.PI * freq * 7.0 * t) * 0.16 * Math.exp(-t * 32);
-      const mod = Math.sin(2 * Math.PI * freq * t) * 0.62 * Math.exp(-t * 8.0);
-      const panSweep = 0.24 * Math.sin(2 * Math.PI * 3.8 * t + tremPhase0); // Classic Stereo Suitcase autopan
-      const body = Math.sin(2 * Math.PI * freq * t + mod) + 0.18 * Math.sin(2 * Math.PI * freq * 2 * t) * Math.exp(-t * 4.5) + tine;
-      const s = Math.tanh(body * 1.15) * Math.exp(-t * 1.55) * atk * rel * amp;
+      const tine = Math.sin(2 * Math.PI * freq * 7.0 * t) * 0.09 * Math.exp(-t * 36);
+      const mod = Math.sin(2 * Math.PI * freq * t) * 0.56 * Math.exp(-t * 8.0);
+      const panSweep = 0.20 * Math.sin(2 * Math.PI * 3.8 * t + tremPhase0); // Classic Stereo Suitcase autopan
+      const body = Math.sin(2 * Math.PI * freq * t + mod) + 0.16 * Math.sin(2 * Math.PI * freq * 2 * t) * Math.exp(-t * 4.5) + tine;
+      const s = Math.tanh(body * 1.12) * Math.exp(-t * 1.6) * atk * rel * amp;
       const oL = s * (gL * (1 - panSweep));
       const oR = s * (gR * (1 + panSweep));
       bufs.L[s0 + i] += oL;
@@ -1544,8 +1570,12 @@ function addStringNote(bufs, start, durSec, freq, amp, pan = 0, rand = null, sty
 
     let pitchMul = 1;
     if (bendSemis !== 0) {
-      const bu = clamp(t / Math.min(0.16, durSec * 0.42), 0, 1);
-      pitchMul = Math.exp((bendSemis * (1 - Math.cos(Math.PI * bu)) * 0.5) * 0.057762265);
+      const bu = clamp(t / Math.min(0.15, durSec * 0.35), 0, 1);
+      // Negative bendSemis scoops UP from bendSemis below into exact target pitch; positive bends upward from target
+      const semisOffset = bendSemis < 0
+        ? bendSemis * (1 - (1 - Math.cos(Math.PI * bu)) * 0.5)
+        : bendSemis * ((1 - Math.cos(Math.PI * bu)) * 0.5);
+      pitchMul = Math.exp(semisOffset * 0.057762265);
     }
 
     const vibDepth = isSpicc ? 0 : clamp((t - 0.14) / 0.32, 0, 1) * (isCello ? 0.0034 : isSolo ? 0.0048 : 0.0036);
@@ -1596,15 +1626,20 @@ function addWindOrBrass(bufs, start, durSec, freq, amp, pan = 0, style = 'whistl
 
   const [gL, gR] = panGains(pan);
 
-  if (style === 'vibe') {
+  if (style === 'vibe' || style === 'marimba') {
+    const isMarimba = style === 'marimba';
+    const dec = isMarimba ? 6.8 : 1.45;
+    const overRatio = isMarimba ? 3.98 : 3.99;
+    const overDec = isMarimba ? 26 : 18;
+    const overAmp = isMarimba ? 0.28 : 0.22;
     for (let i = 0; i < n; i++) {
       const t = i / SR;
       const atk = Math.min(1, t / 0.004);
       const rel = i > n - 1200 ? (n - i) / 1200 : 1;
-      const tremL = 0.82 + 0.18 * Math.sin(2 * Math.PI * 5.4 * t);
-      const tremR = 0.82 - 0.18 * Math.sin(2 * Math.PI * 5.4 * t);
-      const overtone = 0.22 * Math.sin(2 * Math.PI * freq * 3.99 * t) * Math.exp(-t * 18);
-      const s = (Math.sin(2 * Math.PI * freq * t) + overtone) * Math.exp(-t * 1.45) * atk * rel * amp;
+      const tremL = isMarimba ? 1.0 : 0.82 + 0.18 * Math.sin(2 * Math.PI * 5.4 * t);
+      const tremR = isMarimba ? 1.0 : 0.82 - 0.18 * Math.sin(2 * Math.PI * 5.4 * t);
+      const overtone = overAmp * Math.sin(2 * Math.PI * freq * overRatio * t) * Math.exp(-t * overDec);
+      const s = (Math.sin(2 * Math.PI * freq * t) + overtone) * Math.exp(-t * dec) * atk * rel * amp;
       const oL = s * gL * tremL;
       const oR = s * gR * tremR;
       bufs.L[s0 + i] += oL;
@@ -1621,45 +1656,46 @@ function addWindOrBrass(bufs, start, durSec, freq, amp, pan = 0, style = 'whistl
     const [glB, grB] = panGains(clamp(pan + 0.24, -0.85, 0.85));
     let p1 = 0, p2 = 0.27, p3 = 0.63;
     let svfLpL = 0, svfBpL = 0, svfLpR = 0, svfBpR = 0;
-    const fStart = glideFromFreq > 0 ? glideFromFreq : freq * 0.948;
+    const fStart = glideFromFreq > 0 ? glideFromFreq : freq * 0.978;
     const relSamples = Math.min(Math.floor(0.048 * SR), Math.floor(n * 0.25));
     const buzzBp = createBiquad('bandpass', 1550, 1.3);
-    const bellFormL = createBiquad('peaking', 1150, 1.3, 3.2);
-    const bellFormR = createBiquad('peaking', 1220, 1.3, 3.2);
+    const bellFormL = createBiquad('peaking', 1150, 1.3, 2.2);
+    const bellFormR = createBiquad('peaking', 1220, 1.3, 2.2);
+    const hpL = createBiquad('highpass', 55, 0.707);
+    const hpR = createBiquad('highpass', 55, 0.707);
 
     for (let i = 0; i < n; i++) {
       const t = i / SR;
-      const atk = Math.min(1, t / 0.022);
+      const atk = Math.min(1, t / 0.020);
       const rel = i > n - relSamples ? (n - i) / Math.max(1, relSamples) : 1;
-      const fall = t > durSec * 0.70 && durSec > 0.22 ? 1 - 0.055 * ((t - durSec * 0.70) / (durSec * 0.30)) : 1;
-      const vib = 1 + 0.0022 * clamp((t - 0.18) / 0.22, 0, 1) * Math.sin(2 * Math.PI * 5.2 * t);
-      const instFreq = (freq + (fStart - freq) * Math.exp(-t * 48)) * vib * fall;
+      const vib = 1 + 0.0020 * clamp((t - 0.18) / 0.22, 0, 1) * Math.sin(2 * Math.PI * 5.2 * t);
+      const instFreq = (freq + (fStart - freq) * Math.exp(-t * 58)) * vib;
 
-      const dt1 = instFreq / SR, dt2 = (instFreq * 1.0038) / SR, dt3 = (instFreq * 0.501) / SR;
+      const dt1 = instFreq / SR, dt2 = (instFreq * 1.0032) / SR, dt3 = (instFreq * 0.5) / SR;
       p1 += dt1; if (p1 >= 1) p1 -= 1;
       p2 += dt2; if (p2 >= 1) p2 -= 1;
       p3 += dt3; if (p3 >= 1) p3 -= 1;
 
       // Brass mouthpiece asymmetry: fat trumpet brassy blat + subtle trombone punch without accordion block buzz
       const w1 = 2 * Math.PI * p1, w2 = 2 * Math.PI * p2;
-      const hornA = Math.tanh((Math.sin(w1) * 0.85 + Math.sin(2 * w1) * 0.52 + (2 * p1 - 1 - polyBlep(p1, dt1)) * 0.42) * 1.15);
-      const hornB = Math.tanh((Math.sin(w2) * 0.85 + Math.sin(2 * w2) * 0.52 + (2 * p2 - 1 - polyBlep(p2, dt2)) * 0.42) * 1.15);
-      const bone = Math.sin(2 * Math.PI * p3) * (0.14 * Math.exp(-t * 4.5));
-      const lipNz = rand ? buzzBp(rand() * 2 - 1) * Math.exp(-t * 95) * 0.16 : 0;
+      const hornA = Math.tanh((Math.sin(w1) * 0.85 + Math.sin(2 * w1) * 0.50 + (2 * p1 - 1 - polyBlep(p1, dt1)) * 0.38) * 1.12);
+      const hornB = Math.tanh((Math.sin(w2) * 0.85 + Math.sin(2 * w2) * 0.50 + (2 * p2 - 1 - polyBlep(p2, dt2)) * 0.38) * 1.12);
+      const bone = Math.sin(2 * Math.PI * p3) * (0.12 * Math.exp(-t * 5.0));
+      const lipNz = rand ? buzzBp(rand() * 2 - 1) * Math.exp(-t * 105) * 0.14 : 0;
 
       // Brassy filter flare opens sharply right after tongue attack then settles warm
       const flare = Math.sin(Math.min(1, t / 0.036) * Math.PI * 0.5) * (0.42 + 0.58 * Math.exp(-t * 2.8));
-      const fc = clamp(360 + 3800 * flare, 320, 4400);
+      const fc = clamp(380 + 3600 * flare, 320, 4200);
       const svfF = clamp(2 * Math.sin((Math.PI * fc) / SR), 0.01, 0.78);
 
       const rawA = bellFormL(hornA + bone + lipNz);
       const rawB = bellFormR(hornB + bone - lipNz * 0.5);
-      svfBpL += svfF * (rawA - svfLpL - 0.76 * svfBpL); svfLpL += svfF * svfBpL;
-      svfBpR += svfF * (rawB - svfLpR - 0.76 * svfBpR); svfLpR += svfF * svfBpR;
+      svfBpL += svfF * (rawA - svfLpL - 0.78 * svfBpL); svfLpL += svfF * svfBpL;
+      svfBpR += svfF * (rawB - svfLpR - 0.78 * svfBpR); svfLpR += svfF * svfBpR;
 
-      const env = atk * rel * Math.exp(-t * 0.90) * amp;
-      const sA = svfLpL * env;
-      const sB = svfLpR * env;
+      const env = atk * rel * Math.exp(-t * 0.85) * amp;
+      const sA = hpL(svfLpL) * env;
+      const sB = hpR(svfLpR) * env;
       const oL = sA * glA + sB * glB;
       const oR = sA * grA + sB * grB;
       bufs.L[s0 + i] += oL;
@@ -1673,16 +1709,17 @@ function addWindOrBrass(bufs, start, durSec, freq, amp, pan = 0, style = 'whistl
   let ph1 = 0;
   let breathHp = 0, breathPrev = 0, breathLp = 0;
   let svfLp = 0, svfBp = 0;
-  const fStart = glideFromFreq > 0 ? glideFromFreq : freq * (style === 'sax' ? 0.960 : 1.028);
-  const scoopRate = style === 'sax' ? 32 : 82;
+  const fStart = glideFromFreq > 0 ? glideFromFreq : freq * (style === 'sax' ? 0.982 : 1.012);
+  const scoopRate = style === 'sax' ? 48 : 72;
 
   // Conical Tenor Sax resonance + warm bell LP (zero sawtooth kazoo nasality!)
-  const form1 = style === 'sax' ? createBiquad('peaking', 440, 1.05, 4.4) : null;
+  const form1 = style === 'sax' ? createBiquad('peaking', 440, 1.05, 4.0) : null;
   const form2 = style === 'sax' ? createBiquad('peaking', 1120, 1.35, -3.5) : null;
-  const saxWarmLp = style === 'sax' ? createBiquad('lowpass', 2100, 0.707) : createBiquad('lowpass', 4200, 0.707);
+  const saxDcHp = style === 'sax' ? createBiquad('highpass', 55, 0.707) : null;
+  const saxWarmLp = style === 'sax' ? createBiquad('lowpass', 2200, 0.707) : createBiquad('lowpass', 4200, 0.707);
   const whistleAirBp = style === 'whistle' ? createBiquad('bandpass', clamp(freq * 1.15, 780, 3100), 1.4) : null;
 
-  const atkSec = style === 'whistle' ? 0.036 : 0.040;
+  const atkSec = style === 'whistle' ? 0.022 : 0.036;
   const relSamples = Math.min(Math.floor(0.085 * SR), Math.floor(n * 0.28));
 
   for (let i = 0; i < n; i++) {
@@ -1692,10 +1729,9 @@ function addWindOrBrass(bufs, start, durSec, freq, amp, pan = 0, style = 'whistl
     const rel = i > n - relSamples ? (n - i) / Math.max(1, relSamples) : 1;
 
     const vibRamp = clamp((t - (style === 'sax' ? 0.22 : 0.16)) / 0.28, 0, 1);
-    const vibDepth = style === 'whistle' ? 0.0038 : 0.0052;
+    const vibDepth = style === 'whistle' ? 0.0036 : 0.0046;
     const vib = 1 + vibDepth * vibRamp * Math.sin(2 * Math.PI * (style === 'sax' ? 4.8 : 5.3) * t);
-    const endDrop = style === 'sax' && durSec > 0.35 && t > durSec * 0.80 ? 1 - 0.018 * ((t - durSec * 0.80) / (durSec * 0.20)) : 1;
-    const instFreq = (freq + (fStart - freq) * Math.exp(-t * scoopRate)) * vib * endDrop;
+    const instFreq = (freq + (fStart - freq) * Math.exp(-t * scoopRate)) * vib;
 
     const dt1 = instFreq / SR;
     ph1 += dt1; if (ph1 >= 1) ph1 -= 1;
@@ -1704,31 +1740,31 @@ function addWindOrBrass(bufs, start, durSec, freq, amp, pan = 0, style = 'whistl
     if (rand) {
       const nz = rand() * 2 - 1;
       if (style === 'whistle') {
-        const chiff = Math.exp(-t * 48) * 0.44;
-        breath = whistleAirBp(nz) * (chiff + 0.092);
+        const chiff = Math.exp(-t * 62) * 0.16;
+        breath = whistleAirBp(nz) * (chiff + 0.042);
       } else {
         breathHp = 0.76 * (breathHp + nz - breathPrev); breathPrev = nz;
         breathLp += 0.22 * (breathHp - breathLp);
-        breath = breathLp * (Math.exp(-t * 42) * 0.22 + 0.075); // Authentic jazz sub-tone breath air!
+        breath = breathLp * (Math.exp(-t * 48) * 0.18 + 0.062); // Authentic jazz sub-tone breath air!
       }
     }
 
     let s = 0;
     if (style === 'whistle') {
       const w = 2 * Math.PI * ph1;
-      const chiffHarm = Math.sin(w * 2) * (0.14 + 0.07 * Math.exp(-t * 36));
+      const chiffHarm = Math.sin(w * 2) * (0.14 + 0.06 * Math.exp(-t * 36));
       const bore = Math.sin(w) * 0.80 + chiffHarm + Math.sin(w * 3) * 0.04;
       const express = 0.78 + 0.22 * Math.sin(Math.PI * clamp(t / durSec, 0, 1));
       s = saxWarmLp(bore + breath) * express * Math.exp(-t * 0.30);
     } else {
-      // Asymmetrical conical single-reed wave shaping (thick fundamental + warm 2nd harmonic, smooth highs)
+      // Asymmetrical conical single-reed wave shaping + DC blocking highpass
       const w = 2 * Math.PI * ph1;
       const expr = Math.sin(Math.min(1, t / Math.max(0.06, durSec * 0.35)) * Math.PI * 0.5);
-      const drive = 1.05 + 0.75 * expr;
+      const drive = 1.05 + 0.70 * expr;
       const rawReed = Math.sin(w) * 0.74 + Math.sin(2 * w) * 0.38 + Math.sin(3 * w) * 0.14;
-      const reed = Math.tanh(rawReed * drive + 0.14) - 0.139;
+      const reed = saxDcHp(Math.tanh(rawReed * drive + 0.14) - 0.139);
       const shaped = saxWarmLp(form2(form1(reed)));
-      const fc = clamp(480 + 1350 * expr, 320, 2100);
+      const fc = clamp(520 + 1350 * expr, 340, 2200);
       const svfF = clamp(2 * Math.sin((Math.PI * fc) / SR), 0.01, 0.65);
       svfBp += svfF * ((shaped + breath) - svfLp - 0.88 * svfBp);
       svfLp += svfF * svfBp;
@@ -1918,11 +1954,11 @@ const CAB_IR_METAL = buildMinPhaseCabIR(true);
 function processElectricGuitarBus(inL, inR, outL, outR, revL, revR, delL, delR, opts) {
   const { drive = 22, isMetal = false, isLead = false, revSend = 0.24, delSend = 0 } = opts;
 
-  // Creamy tube overdrive for lead solos (~18x); punchy Marshall/Mesa crunch for rhythm chords (~50-75x)
-  const inGain = isLead ? 5.8 : isMetal ? 11.2 : 8.5;
-  const stage1Drive = isLead ? 1.45 : isMetal ? 2.1 : 1.7;
-  const stage2Drive = isLead ? 1.35 : (drive / 22) * (isMetal ? 2.1 : 1.6);
-  const stage3Drive = isLead ? 1.18 : isMetal ? 1.45 : 1.28;
+  // Creamy tube overdrive for lead solos (~18x); punchy Marshall/Mesa crunch for rhythm chords (~45-65x)
+  const inGain = isLead ? 5.6 : isMetal ? 9.2 : 7.2;
+  const stage1Drive = isLead ? 1.45 : isMetal ? 1.95 : 1.6;
+  const stage2Drive = isLead ? 1.35 : (drive / 22) * (isMetal ? 1.95 : 1.5);
+  const stage3Drive = isLead ? 1.18 : isMetal ? 1.40 : 1.25;
   const asym1Off = Math.tanh(0.18);
   const asym2Off = Math.tanh(-0.14);
 
@@ -1956,17 +1992,17 @@ function processElectricGuitarBus(inL, inR, outL, outR, revL, revR, delL, delR, 
     const rawR = inR[i] * inGain;
 
     const absL = Math.abs(rawL), absR = Math.abs(rawR);
-    gateEnvL += (absL > gateEnvL ? 0.05 : 0.0028) * (absL - gateEnvL);
-    gateEnvR += (absR > gateEnvR ? 0.05 : 0.0028) * (absR - gateEnvR);
-    const gL = gateEnvL > 0.04 ? 1 : gateEnvL / 0.04;
-    const gR = gateEnvR > 0.04 ? 1 : gateEnvR / 0.04;
+    gateEnvL += (absL > gateEnvL ? 0.08 : 0.0009) * (absL - gateEnvL);
+    gateEnvR += (absR > gateEnvR ? 0.08 : 0.0009) * (absR - gateEnvR);
+    const gL = gateEnvL > 0.012 ? 1 : gateEnvL / 0.012;
+    const gR = gateEnvR > 0.012 ? 1 : gateEnvR / 0.012;
 
     let compL = 1, compR = 1;
     if (isLead) {
       sustainEnvL += (absL > sustainEnvL ? 0.018 : 0.0007) * (absL - sustainEnvL);
       sustainEnvR += (absR > sustainEnvR ? 0.018 : 0.0007) * (absR - sustainEnvR);
-      compL = gL > 0.05 ? clamp(0.85 / (sustainEnvL + 0.16), 0.70, 3.6) : 0.70;
-      compR = gR > 0.05 ? clamp(0.85 / (sustainEnvR + 0.16), 0.70, 3.6) : 0.70;
+      compL = gL > 0.05 ? clamp(0.85 / (sustainEnvL + 0.16), 0.70, 3.2) : 0.70;
+      compR = gR > 0.05 ? clamp(0.85 / (sustainEnvR + 0.16), 0.70, 3.2) : 0.70;
     }
 
     const preL = cL.preLp(cL.tsMid(cL.hp(rawL * compL * gL)));
@@ -2009,10 +2045,10 @@ function processElectricGuitarBus(inL, inR, outL, outR, revL, revR, delL, delR, 
 function processAcousticBodyBus(bufs, revSend = 0.20, stereoWiden = true) {
   const mk = () => ({
     hp: createBiquad('highpass', 72, 0.707),
-    air: createBiquad('bandpass', 106, 3.0),
-    top: createBiquad('bandpass', 222, 2.5),
-    warm: createBiquad('peaking', 410, 1.2, 2.0),
-    shine: createBiquad('highshelf', 3800, 0.707, 1.8),
+    air: createBiquad('bandpass', 106, 1.4),
+    top: createBiquad('bandpass', 222, 1.4),
+    warm: createBiquad('peaking', 410, 1.2, 1.6),
+    shine: createBiquad('highshelf', 3800, 0.707, 1.6),
     lp: createBiquad('lowpass', 8600, 0.707),
   });
   const bL = mk(), bR = mk();
@@ -2023,8 +2059,8 @@ function processAcousticBodyBus(bufs, revSend = 0.20, stereoWiden = true) {
   for (let i = 0; i < bufs.len; i++) {
     const xL = bL.hp(bufs.acL[i]);
     const xR = bR.hp(bufs.acR[i]);
-    const yL = bL.lp(bL.shine(bL.warm(xL * 0.74 + bL.air(xL) * 0.44 + bL.top(xL) * 0.30)));
-    const yR = bR.lp(bR.shine(bR.warm(xR * 0.74 + bR.air(xR) * 0.44 + bR.top(xR) * 0.30)));
+    const yL = bL.lp(bL.shine(bL.warm(xL * 0.80 + bL.air(xL) * 0.22 + bL.top(xL) * 0.16)));
+    const yR = bR.lp(bR.shine(bR.warm(xR * 0.80 + bR.air(xR) * 0.22 + bR.top(xR) * 0.16)));
     const delayed = haasRing[hIdx];
     haasRing[hIdx] = yL - yR;
     if (++hIdx >= haasN) hIdx = 0;
@@ -2074,9 +2110,13 @@ function applySidechainBus(bufs, duckDepth = 0.72, releaseSec = 0.22) {
     const end = Math.min(n, start + atkSamples + relSamples);
     for (let i = start; i < end; i++) {
       const d = i - start;
-      const g = d < atkSamples
-        ? 1 - duckDepth * (d / atkSamples)
-        : 1 - duckDepth * Math.exp(-(d - atkSamples) / (releaseSec * SR * 0.34));
+      let g = 1;
+      if (d < atkSamples) {
+        g = 1 - duckDepth * (d / atkSamples);
+      } else {
+        const u = (d - atkSamples) / Math.max(1, relSamples);
+        g = 1 - duckDepth * Math.exp(-u * 3.2) * (1 - u);
+      }
       if (g < env[i]) env[i] = g;
     }
   }
@@ -2175,14 +2215,16 @@ function applyStereoReverb(bufs, roomSize = 0.80, damp = 0.34, wetGain = 0.38) {
     for (let a = 0; a < 4; a++) {
       const aL = apsL[a];
       const bL = aL.buf[aL.idx];
-      aL.buf[aL.idx] = sigL + bL * 0.5;
-      sigL = bL - sigL;
+      const vL = sigL + bL * 0.5;
+      aL.buf[aL.idx] = vL;
+      sigL = bL - vL * 0.5;
       if (++aL.idx >= aL.buf.length) aL.idx = 0;
 
       const aR = apsR[a];
       const bR = aR.buf[aR.idx];
-      aR.buf[aR.idx] = sigR + bR * 0.5;
-      sigR = bR - sigR;
+      const vR = sigR + bR * 0.5;
+      aR.buf[aR.idx] = vR;
+      sigR = bR - vR * 0.5;
       if (++aR.idx >= aR.buf.length) aR.idx = 0;
     }
 
@@ -2335,13 +2377,16 @@ function getBarHarmony(style, section, rootMidi, scaleName, barInSec, secLen) {
     const next = seq[(barInSec + 1) % seq.length];
     const cRoot = extScaleNote(rootMidi, 'major', item.deg, 0);
     const nRoot = extScaleNote(rootMidi, 'major', next.deg, 0);
+    const isAltDom = item.q === '7b9';
     return {
       deg: item.deg,
+      cRoot,
       bassMidi: cRoot - 24,
       nextBassMidi: nRoot - 24,
-      chordNotes: voiceLeadChord(buildQualityChord(cRoot, item.q), rootMidi + 6, 54, 76),
+      chordNotes: voiceLeadChord(buildQualityChord(cRoot, item.q), rootMidi + 6, 54, 77),
       isMinor: item.q.startsWith('m'),
-      melScale: 'major',
+      melScale: isAltDom ? 'harmonicMinor' : 'major',
+      scaleRoot: isAltDom ? extScaleNote(rootMidi, 'major', 1, 0) : rootMidi,
     };
   }
 
@@ -2353,6 +2398,8 @@ function getBarHarmony(style, section, rootMidi, scaleName, barInSec, secLen) {
         ? [{ deg: 0, q: 'min' }, { deg: 2, q: 'maj' }, { deg: 5, q: 'maj' }, { deg: 3, q: 'min' }, { deg: 4, q: '7', hm: true }, { deg: 0, q: 'min' }]
         : isBridge
         ? [{ deg: 3, q: 'min' }, { deg: 6, q: 'dim7', hm: true }, { deg: 2, q: 'maj' }, { deg: 4, q: '7', hm: true }]
+        : isChorus
+        ? [{ deg: 0, q: 'min' }, { deg: 2, q: 'maj' }, { deg: 5, q: 'maj' }, { deg: 4, q: '7', hm: true }]
         : [{ deg: 0, q: 'min' }, { deg: 3, q: 'min' }, { deg: 4, q: '7', hm: true }, { deg: 0, q: 'min' }];
     const item = seq[barInSec % seq.length];
     const next = seq[(barInSec + 1) % seq.length];
@@ -2365,6 +2412,7 @@ function getBarHarmony(style, section, rootMidi, scaleName, barInSec, secLen) {
       chordNotes: voiceLeadChord(buildQualityChord(cRoot, item.q), rootMidi + 8, 55, 76),
       isMinor: item.q === 'min' || item.q === 'm7b5' || item.q === 'dim7',
       melScale: item.hm ? 'harmonicMinor' : 'minor',
+      scaleRoot: rootMidi,
     };
   }
 
@@ -2384,6 +2432,7 @@ function getBarHarmony(style, section, rootMidi, scaleName, barInSec, secLen) {
       chordNotes: voiceLeadChord(buildQualityChord(cRoot, item.q), rootMidi + 12, 56, 76),
       isMinor: item.q === 'min',
       melScale: item.hm ? 'harmonicMinor' : 'minor',
+      scaleRoot: rootMidi,
     };
   }
 
@@ -2400,9 +2449,10 @@ function getBarHarmony(style, section, rootMidi, scaleName, barInSec, secLen) {
       cRoot,
       bassMidi: cRoot - 24,
       nextBassMidi: nRoot - 24,
-      chordNotes: voiceLeadChord(buildQualityChord(cRoot, item.q), rootMidi + 5, 55, 76),
+      chordNotes: voiceLeadChord(buildQualityChord(cRoot, item.q), rootMidi + 5, 53, 77),
       isMinor: true,
       melScale: 'pentMinor',
+      scaleRoot: rootMidi,
     };
   }
 
@@ -2452,6 +2502,7 @@ function getBarHarmony(style, section, rootMidi, scaleName, barInSec, secLen) {
       style === 'rock' ? 'pentMinor' :
       style === 'metal' ? 'phrygian' :
       scaleName,
+    scaleRoot: rootMidi,
   };
 }
 
@@ -2475,31 +2526,59 @@ function buildSectionMelodyEvents(rand, style, track, secLen, section, melLow, m
     return pool[Math.floor(rand() * pool.length)];
   };
 
-  const stepScaleMidi = (prevMidi, scaleName, deltaSteps) => {
+  const stepScaleMidi = (prevMidi, scaleName, deltaSteps, scaleRoot = track.root) => {
     const sc = EXT_SCALES[scaleName] || EXT_SCALES.minor;
     let bestOct = 0, bestIdx = 0, bestDiff = 999;
     for (let oct = -2; oct <= 4; oct++) {
       for (let idx = 0; idx < sc.length; idx++) {
-        const m = track.root + oct * 12 + sc[idx];
+        const m = scaleRoot + oct * 12 + sc[idx];
         const diff = Math.abs(m - prevMidi);
         if (diff < bestDiff) { bestDiff = diff; bestOct = oct; bestIdx = idx; }
       }
     }
-    const target = extScaleNote(track.root, scaleName, bestOct * sc.length + bestIdx + deltaSteps, 0);
-    return clamp(target, melLow, melHigh);
+    let target = extScaleNote(scaleRoot, scaleName, bestOct * sc.length + bestIdx + deltaSteps, 0);
+    // Keep wrapped strictly inside range by octave so notes NEVER clamp out of scale!
+    while (target < melLow) target += 12;
+    while (target > melHigh) target -= 12;
+    if (target < melLow || target > melHigh) {
+      return clamp(prevMidi, melLow, melHigh);
+    }
+    return target;
+  };
+
+  const hasAvoidClash = (midi, chordNotes) => {
+    const pc = ((midi % 12) + 12) % 12;
+    const chordPCs = new Set(chordNotes.map((cn) => ((cn % 12) + 12) % 12));
+    if (chordPCs.has(pc)) return false;
+    for (const cpc of chordPCs) {
+      const d = (pc - cpc + 12) % 12;
+      if (d === 1 || d === 11) return true;
+    }
+    return false;
+  };
+
+  const resolveConsonantNote = (midi, harm, preferUp = 0) => {
+    const sRoot = harm.scaleRoot || track.root;
+    let candidate = stepScaleMidi(midi, harm.melScale, 0, sRoot);
+    if (!hasAvoidClash(candidate, harm.chordNotes)) return candidate;
+    const up = stepScaleMidi(candidate, harm.melScale, 1, sRoot);
+    if (!hasAvoidClash(up, harm.chordNotes)) return up;
+    const down = stepScaleMidi(candidate, harm.melScale, -1, sRoot);
+    if (!hasAvoidClash(down, harm.chordNotes)) return down;
+    return pickNearestChordTone(harm.chordNotes, candidate, preferUp);
   };
 
   // Idiomatic rhythmic templates per genre (2-bar or 1-bar motif cells repeated A-A-A-B!)
   const templates = {
-    pop:       isChorus ? [0, 3, 6, 8, 12, 14] : [0, 6, 8, 12],
+    pop:       isChorus ? [0, 3, 6, 8, 10, 12, 14] : [0, 4, 6, 8, 12, 14],
     edm:       isChorus ? [0, 3, 6, 10, 12, 14] : [0, 4, 8, 12],
     house:     [0, 6, 10, 14],
-    rock:      isChorus ? [0, 6, 8, 14] : [0, 8, 12],
-    metal:     isChorus ? [0, 6, 10, 14] : [0, 8],
-    country:   isChorus ? [0, 4, 6, 8, 12] : [0, 6, 8, 12],
-    latin:     isChorus ? [0, 3, 6, 10] : [0, 4, 8, 12],
+    rock:      isChorus ? [0, 3, 6, 8, 10, 14] : [0, 4, 8, 12, 14],
+    metal:     isChorus ? [0, 2, 4, 6, 8, 10, 12, 14] : [0, 4, 6, 8, 12],
+    country:   isChorus ? [0, 2, 4, 6, 8, 12, 14] : [0, 4, 6, 8, 12],
+    latin:     isChorus ? [0, 3, 6, 8, 10, 14] : [0, 3, 6, 10, 12],
     jazz:      isChorus ? [0, 4, 6, 10, 14] : [2, 6, 8, 12],
-    classical: isChorus ? [0, 2, 4, 6, 8, 12, 14] : [0, 4, 8, 10, 12],
+    classical: isChorus ? [0, 2, 4, 6, 8, 10, 12, 14] : [0, 4, 6, 8, 10, 12],
     folk:      isChorus ? [0, 2, 4, 6, 8, 10, 12, 14] : [0, 2, 4, 8, 10, 12],
   };
 
@@ -2510,17 +2589,18 @@ function buildSectionMelodyEvents(rand, style, track, secLen, section, melLow, m
 
   for (let b = 0; b < 2; b++) {
     const harm = getBarHarmony(style, section, track.root, track.scale, b, secLen);
+    const sRoot = harm.scaleRoot || track.root;
     for (let pi = 0; pi < pat.length; pi++) {
       const s = pat[pi];
-      if (style === 'latin' && isChorus && b === 1 && s > 6) continue; // Salsa brass call-and-response gap
-      if (style === 'jazz' && b === 1 && s > 8) continue; // Horn breath between 2-bar phrases
-      if (b === 1 && s > 10 && rand() < 0.5) continue;
+      if (style === 'latin' && isChorus && b === 1 && s > 10) continue; // Salsa brass call-and-response breath
+      if (style === 'jazz' && b === 1 && s > 10) continue; // Horn breath between 2-bar phrases
+      if (b === 1 && s > 12 && rand() < 0.45) continue;
       if (pi === 0 || s === 8) {
         const up = b === 0 && pi === 0 ? 0 : (rand() < 0.65 ? 2 : -1);
         curMidi = pickNearestChordTone(harm.chordNotes, curMidi, up);
       } else {
         const step = (rand() < 0.80 ? 1 : 2) * (rand() < 0.55 ? 1 : -1);
-        curMidi = stepScaleMidi(curMidi, harm.melScale, step);
+        curMidi = resolveConsonantNote(stepScaleMidi(curMidi, harm.melScale, step, sRoot), harm);
       }
       motifA.push({ barOffset: b, stepInBar: s, offsetMidi: curMidi });
     }
@@ -2528,6 +2608,7 @@ function buildSectionMelodyEvents(rand, style, track, secLen, section, melLow, m
 
   for (let b = 0; b < cycleBars; b++) {
     const harm = getBarHarmony(style, section, track.root, track.scale, b, secLen);
+    const sRoot = harm.scaleRoot || track.root;
     const isPhraseEndBar = b === cycleBars - 1;
     const srcBar = b % 2;
 
@@ -2537,15 +2618,15 @@ function buildSectionMelodyEvents(rand, style, track, secLen, section, melLow, m
       if (isPhraseEndBar && s > 8) continue;
 
       const globalStep = b * 16 + s;
-      // Transpose/snap motif onto current bar's chord while keeping memorable interval contour
+      // Transpose/snap motif onto current bar's chord & scale while keeping memorable interval contour
       let noteMidi = mItem.offsetMidi;
       if (s === 0 || s === 8 || isPhraseEndBar) {
         noteMidi = pickNearestChordTone(harm.chordNotes, noteMidi, b >= 2 && isChorus ? 2 : 0);
-      } else if (harm.melScale === 'harmonicMinor' || style === 'classical') {
-        noteMidi = stepScaleMidi(noteMidi, harm.melScale, 0);
+      } else {
+        noteMidi = resolveConsonantNote(noteMidi, harm);
       }
-      if (isChorus && b >= 2 && b < cycleBars - 1 && style !== 'jazz' && style !== 'classical' && rand() < 0.35) {
-        noteMidi = stepScaleMidi(noteMidi, harm.melScale, 1);
+      if (isChorus && b >= 2 && b < cycleBars - 1 && style !== 'jazz' && style !== 'classical' && rand() < 0.30) {
+        noteMidi = resolveConsonantNote(stepScaleMidi(noteMidi, harm.melScale, 1, sRoot), harm, 1);
       }
 
       const prevEvt = events[events.length - 1];
@@ -2555,13 +2636,15 @@ function buildSectionMelodyEvents(rand, style, track, secLen, section, melLow, m
         (style === 'country' && (s === 8 || (!isDown && rand() < 0.30)) && rand() < 0.45) ? 2 :
         ((style === 'rock' || style === 'metal') && (s === 0 || s === 8) && rand() < 0.42) ? 2 : 0;
 
+      const isOrn = style === 'folk' && isDown && rand() < 0.35;
       events.push({
         step: globalStep,
         midi: noteMidi,
         bendSemis: doBend,
         glideFrom: (style === 'edm' || style === 'jazz') && prevEvt && (globalStep - prevEvt.step) <= 4 && Math.abs(noteMidi - prevMidi) <= 4 ? prevMidi : 0,
         vel: s === 0 ? 1.0 : s === 8 ? 0.92 : 0.80 + rand() * 0.14,
-        ornament: style === 'folk' && isDown && rand() < 0.35,
+        ornament: isOrn,
+        ornMidi: isOrn ? stepScaleMidi(noteMidi, harm.melScale, 1, sRoot) : 0,
       });
     }
   }
@@ -2614,10 +2697,11 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
     st === 'classical' ? [67, 84] :
     st === 'folk'      ? [64, 79] :
     st === 'jazz'      ? [58, 75] :
-    st === 'metal'     ? [55, 71] :
-    st === 'rock'      ? [55, 71] :
-    st === 'country'   ? [55, 71] :
+    st === 'metal'     ? [55, 74] :
+    st === 'rock'      ? [55, 74] :
+    st === 'country'   ? [55, 72] :
     st === 'latin'     ? [62, 79] :
+    st === 'edm'       ? [63, 80] :
                          [64, 81];
 
   const melodyVerse  = buildSectionMelodyEvents(rand, st, track, track.bars[1], 'verse', melRange[0], melRange[1]);
@@ -2636,18 +2720,18 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
     const isOutro  = section === 'outro';
     const isFill   = barInSec === secLen - 1 && !isOutro;
 
-    const energy = isChorus ? 1.0 : isVerse ? 0.80 : isBridge ? 0.72 : isIntro ? 0.56 : 0.48;
+    const energy = isChorus ? 1.0 : isVerse ? 0.80 : isBridge ? 0.76 : isIntro ? 0.58 : 0.48;
 
-    // EDM / Pop transition riser before drop
+    // EDM / Pop transition riser before drop (EDM ends cleanly at beat 4 silence s=12!)
     if ((st === 'edm' || st === 'pop') && isBridge && barInSec === secLen - 2) {
-      addRiser(bufs, stepTime(b, 0), beatSec * 7.5, st === 'edm' ? 0.36 : 0.22, rand, 0, 0.42);
+      addRiser(bufs, stepTime(b, 0), beatSec * (st === 'edm' ? 7.0 : 7.8), st === 'edm' ? 0.28 : 0.14, rand, 0, 0.24);
     }
 
     // 1. DRUMS & PERCUSSION
     const drumsActive =
       st === 'classical' ? false :
-      st === 'folk'      ? (isChorus || (isVerse && barInSec >= 2)) :
-      isIntro            ? (barInSec >= Math.floor(secLen / 2) || st === 'house' || st === 'latin') :
+      st === 'folk'      ? (isChorus || isBridge || (isVerse && barInSec >= 1) || (isIntro && barInSec >= 2)) :
+      isIntro            ? (barInSec >= 1 || st === 'house' || st === 'latin') :
       isOutro            ? (barInSec < Math.ceil(secLen / 2)) :
       true;
 
@@ -2658,66 +2742,79 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
 
         if (st === 'pop') {
           if (isChorus) {
-            if (s % 4 === 0 || (s === 14 && b % 2 === 1)) addKick(bufs, t, 0.80 * energy, 'edm', true, rand);
+            if (s % 4 === 0 || (s === 14 && b % 2 === 1)) addKick(bufs, t, 0.82 * energy, 'edm', true, rand);
             if (s === 4 || s === 12) {
               addSnare(bufs, t, 0.54 * energy, rand, 'acoustic', 0.24, -0.06);
               addSnare(bufs, t, 0.42 * energy, rand, 'clap', 0.28, 0.08);
               addCymbal(bufs, t, 0.20 * energy, 'tambourine', rand, 0.36, 0.18);
             }
-            const hatStyle = s === 6 ? 'hatOpen' : 'hatClosed';
-            const choke = s === 6 ? stepSec * 1.85 : null;
-            addCymbal(bufs, t, (s % 4 === 2 ? 0.18 : s % 2 === 0 ? 0.13 : 0.07) * energy, hatStyle, rand, -0.34, 0.12, choke);
-            if (s === 0 && barInSec === 0) addCymbal(bufs, t, 0.40, 'crash', rand, -0.45, 0.30);
+            if (s === 6) {
+              addCymbal(bufs, t, 0.18 * energy, 'hatOpen', rand, -0.34, 0.12, stepSec * 0.92);
+            } else if (s !== 7) {
+              addCymbal(bufs, t, (s % 4 === 2 ? 0.16 : s % 2 === 0 ? 0.13 : 0.08) * energy, 'hatClosed', rand, -0.34, 0.10);
+            }
+            if (s === 0 && barInSec === 0) addCymbal(bufs, t, 0.38, 'crash', rand, -0.45, 0.28);
           } else {
-            if (s === 0 || s === 6 || s === 10) addKick(bufs, t, 0.72 * energy, 'acoustic', true, rand);
-            if (s === 4 || s === 12) addSnare(bufs, t, 0.54 * energy, rand, 'snap', 0.28, 0.16);
-            if (s % 2 === 0) addCymbal(bufs, t, (s % 4 === 2 ? 0.14 : 0.09) * energy, 'hatClosed', rand, -0.34, 0.10);
+            const driveVerse = (isVerse && barInSec >= 4) || (isBridge && barInSec >= secLen - 2);
+            const kHit = driveVerse ? (s % 4 === 0 || (s === 10 && b % 2 === 1)) : (s === 0 || s === 6 || s === 8 || (s === 10 && b % 2 === 1));
+            if (kHit) addKick(bufs, t, 0.76 * energy, 'acoustic', true, rand);
+            if (s === 4 || s === 12) {
+              addSnare(bufs, t, 0.36 * energy, rand, 'snap', 0.24, 0.16);
+              if (driveVerse || isBridge) addSnare(bufs, t, 0.44 * energy, rand, 'acoustic', 0.22, -0.06);
+            }
+            if (s % 2 === 0 || (driveVerse && s % 4 === 3)) {
+              addCymbal(bufs, t, (s % 4 === 2 ? 0.15 : s % 2 === 0 ? 0.10 : 0.06) * energy, s % 2 === 1 ? 'shaker' : 'hatClosed', rand, -0.34, 0.10);
+            }
           }
           if (isFill && (s === 12 || s === 14 || s === 15)) addTom(bufs, t, 0.38 * energy, 150 - (s - 12) * 14, -0.3 + (s - 12) * 0.25);
 
         } else if (st === 'rock') {
           if (isBridge && barInSec < secLen - 2) {
-            if (s === 0 || s === 10) addKick(bufs, t, 0.78 * energy, 'acoustic', false, rand);
-            if (s === 8) addSnare(bufs, t, 0.76 * energy, rand, 'acoustic', 0.28);
-            if (s % 4 === 0) addCymbal(bufs, t, 0.20 * energy, 'jazzRide', rand, 0.36, 0.18);
+            if (s === 0 || s === 6 || s === 8 || s === 10) addKick(bufs, t, 0.80 * energy, 'acoustic', false, rand);
+            if (s === 4 || s === 12) addSnare(bufs, t, 0.82 * energy, rand, 'acoustic', 0.26);
+            if (s % 2 === 0) addCymbal(bufs, t, (s % 4 === 0 ? 0.22 : 0.14) * energy, 'jazzRide', rand, 0.36, 0.16);
           } else {
-            if (s === 0 || s === 6 || s === 8 || (isChorus && s === 10)) addKick(bufs, t, 0.94 * energy, 'acoustic', false, rand);
-            if (s === 4 || s === 12) addSnare(bufs, t, 0.96 * energy, rand, 'acoustic', 0.30);
-            if ((s === 11 || s === 15) && !isFill && rand() < 0.45) addSnare(bufs, t, 0.30 * energy, rand, 'acoustic', 0.18);
+            if (s === 0 || s === 6 || s === 8 || s === 10) addKick(bufs, t, 0.92 * energy, 'acoustic', false, rand);
+            if (s === 4 || s === 12) addSnare(bufs, t, 0.94 * energy, rand, 'acoustic', 0.28);
+            if ((s === 11 || s === 15) && !isFill && rand() < 0.45) addSnare(bufs, t, 0.28 * energy, rand, 'acoustic', 0.16);
             if (isFill && s >= 12) {
               addTom(bufs, t, 0.62 * energy, 175 - (s - 12) * 22, -0.45 + (s - 12) * 0.3);
             } else if (s % 2 === 0) {
-              const cSt = isChorus ? 'hatOpen' : (s === 14 ? 'hatOpen' : 'hatClosed');
-              addCymbal(bufs, t, (isChorus ? (s % 4 === 0 ? 0.22 : 0.15) : (s % 4 === 0 ? 0.20 : 0.14)) * energy, cSt, rand, 0.34, 0.16, stepSec * (isChorus ? 1.5 : 1.75));
+              const cSt = isChorus ? (s % 4 === 2 ? 'hatOpen' : 'hatClosed') : (s === 14 ? 'hatOpen' : 'hatClosed');
+              const cAmp = isChorus ? (s % 4 === 0 ? 0.20 : 0.16) : (s % 4 === 0 ? 0.20 : 0.14);
+              addCymbal(bufs, t, cAmp * energy, cSt, rand, 0.34, 0.14, cSt === 'hatOpen' ? stepSec * 1.45 : null);
             }
             if (s === 0 && (barInSec === 0 || (isChorus && barInSec % 4 === 0))) {
-              addCymbal(bufs, t, 0.50, 'crash', rand, -0.48, 0.32);
+              addCymbal(bufs, t, 0.46, 'crash', rand, -0.48, 0.28);
             }
           }
 
         } else if (st === 'country') {
-          if (s === 0 || s === 8 || (s === 14 && b % 2 === 1)) addKick(bufs, t, (s === 14 ? 0.44 : 0.74) * energy, 'acoustic', false, rand);
+          if (s === 0 || s === 8 || (s === 14 && b % 2 === 1)) addKick(bufs, t, (s === 14 ? 0.46 : 0.76) * energy, 'acoustic', false, rand);
           if (s === 4 || s === 12) {
-            addSnare(bufs, t, (isChorus ? 0.62 : 0.36) * energy, rand, isChorus ? 'country' : 'rim', 0.18, 0.08);
-            if (isChorus) addCymbal(bufs, t, 0.11 * energy, 'tambourine', rand, 0.40, 0.16);
+            addSnare(bufs, t, (isChorus ? 0.64 : 0.48) * energy, rand, isChorus ? 'country' : 'rim', 0.18, 0.08);
+            if (!isChorus) addSnare(bufs, t, 0.26 * energy, rand, 'country', 0.14, -0.08);
+            if (isChorus) addCymbal(bufs, t, 0.13 * energy, 'tambourine', rand, 0.40, 0.16);
           }
-          if (s % 2 === 0) {
-            addSnare(bufs, t, (s % 4 === 2 ? 0.26 : 0.15) * energy, rand, 'brush', 0.12, -0.28);
-          }
+          // Classic 16th-note Country train-beat brush shuffle!
+          const brushAmp = (s % 4 === 2 ? 0.27 : s % 2 === 0 ? 0.17 : 0.10) * energy;
+          addSnare(bufs, t, brushAmp, rand, 'brush', 0.10, -0.28);
+          if (s % 4 === 2) addCymbal(bufs, t, 0.12 * energy, 'shaker', rand, 0.34, 0.10);
           if (isFill && (s === 13 || s === 14 || s === 15)) addTom(bufs, t, 0.38 * energy, 145 - (s - 13) * 18, 0.25);
 
         } else if (st === 'latin') {
-          const isClaveHit = (b % 2 === 0 && (s === 0 || s === 6 || s === 12)) || (b % 2 === 1 && (s === 4 || s === 8));
-          if (isClaveHit) addSnare(bufs, t, 0.54 * energy, rand, 'clave', 0.18, -0.36);
+          // 1-bar 3-2 Son Clave so it swings briskly at 110 BPM (never half-speed!)
+          const isClaveHit = s === 0 || s === 3 || s === 6 || s === 10 || s === 12;
+          if (isClaveHit) addSnare(bufs, t, 0.50 * energy, rand, 'clave', 0.18, -0.36);
 
-          if (s === 0 || s === 8) addKick(bufs, t, 0.66 * energy, 'bodhran', false, rand);
-          if (s === 4) addSnare(bufs, t, 0.62 * energy, rand, 'congaSlap', 0.22, -0.44);
-          if (s === 12 || s === 14) addSnare(bufs, t, (s === 12 ? 0.56 : 0.48) * energy, rand, 'congaOpen', 0.22, -0.34);
-          if (s === 2 || s === 10) addSnare(bufs, t, 0.36 * energy, rand, 'bongo', 0.20, 0.44);
+          if (s === 0 || s === 6 || s === 8 || (s === 14 && !isIntro)) addKick(bufs, t, (s % 4 === 0 ? 0.70 : 0.48) * energy, 'bodhran', false, rand);
+          if (s === 4 || s === 12) addSnare(bufs, t, (s === 4 ? 0.60 : 0.46) * energy, rand, 'congaSlap', 0.20, -0.44);
+          if (s === 6 || s === 14) addSnare(bufs, t, 0.52 * energy, rand, 'congaOpen', 0.20, -0.34);
+          if (s === 2 || s === 7 || s === 10 || s === 15) addSnare(bufs, t, (s % 2 === 0 ? 0.38 : 0.28) * energy, rand, 'bongo', 0.18, 0.44);
 
-          addCymbal(bufs, t, (s % 2 === 0 ? 0.16 : 0.08) * energy, 'shaker', rand, 0.52, 0.12);
-          if (isChorus && (s === 0 || s === 4 || s === 6 || s === 8 || s === 12 || s === 14)) {
-            addCymbal(bufs, t, (s % 4 === 0 ? 0.22 : 0.14) * energy, 'cowbell', rand, 0.36, 0.16);
+          addCymbal(bufs, t, (s % 2 === 0 ? 0.16 : 0.09) * energy, 'shaker', rand, 0.52, 0.10);
+          if (isChorus && s % 2 === 0) {
+            addCymbal(bufs, t, (s % 4 === 0 ? 0.22 : 0.13) * energy, 'cowbell', rand, 0.36, 0.14);
           }
 
         } else if (st === 'edm') {
@@ -2726,21 +2823,27 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
             if (!isBridge) {
               if (s % 4 === 0) addKick(bufs, t, 0.88 * energy, 'edm', true, rand);
               if (s === 4 || s === 12) {
-                addSnare(bufs, t, 0.68 * energy, rand, 'clap', 0.32, 0.05);
-                addSnare(bufs, t, 0.42 * energy, rand, 'acoustic', 0.22);
+                addSnare(bufs, t, 0.66 * energy, rand, 'clap', 0.30, 0.05);
+                addSnare(bufs, t, 0.42 * energy, rand, 'acoustic', 0.20);
               }
-              if (s % 4 === 2) addCymbal(bufs, t, 0.22 * energy, 'hatOpen', rand, 0.36, 0.16, stepSec * 1.85);
-              else if (isChorus && s % 2 === 0) addCymbal(bufs, t, 0.11 * energy, 'shaker', rand, -0.36, 0.10);
-            } else if (barInSec >= secLen - 4) {
-              const stepDiv = barInSec >= secLen - 2 ? 1 : 2;
-              if (s % stepDiv === 0) {
-                const buildProg = (barInSec - (secLen - 4)) / 4 + s / 64;
-                addSnare(bufs, t, 0.26 + 0.50 * buildProg, rand, 'acoustic', 0.24);
+              if (s % 4 === 2) addCymbal(bufs, t, 0.22 * energy, 'hatOpen', rand, 0.36, 0.14, stepSec * 1.7);
+              else if (isChorus || s % 2 === 0) addCymbal(bufs, t, (s % 2 === 0 ? 0.12 : 0.07) * energy, 'shaker', rand, -0.36, 0.08);
+            } else {
+              // Keep Bridge moving: pulse hats + rising claps/snares into drop!
+              if (barInSec < secLen - 4) {
+                if (s === 4 || s === 12) addSnare(bufs, t, 0.42 * energy, rand, 'clap', 0.28, 0.08);
+                if (s % 2 === 0) addCymbal(bufs, t, (s % 4 === 2 ? 0.14 : 0.09) * energy, 'shaker', rand, -0.32, 0.10);
+              } else {
+                const stepDiv = barInSec >= secLen - 2 ? 1 : 2;
+                if (s % stepDiv === 0) {
+                  const buildProg = (barInSec - (secLen - 4)) / 4 + s / 64;
+                  addSnare(bufs, t, 0.28 + 0.50 * buildProg, rand, 'acoustic', 0.22);
+                }
               }
             }
             if (s === 0 && barInSec === 0 && isChorus) {
-              addCymbal(bufs, t, 0.48, 'crash', rand, -0.42, 0.34);
-              addCymbal(bufs, t, 0.48, 'crash', rand, 0.42, 0.34);
+              addCymbal(bufs, t, 0.44, 'crash', rand, -0.42, 0.28);
+              addCymbal(bufs, t, 0.44, 'crash', rand, 0.42, 0.28);
             }
           }
 
@@ -2750,7 +2853,7 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
             addSnare(bufs, t, (s === 15 ? 0.34 : 0.64) * energy, rand, 'clap', 0.28, 0.08);
           }
           if (s % 4 === 2) {
-            addCymbal(bufs, t, 0.24 * energy, 'hatOpen', rand, 0.38, 0.14, stepSec * 1.8);
+            addCymbal(bufs, t, 0.24 * energy, 'hatOpen', rand, 0.38, 0.14, stepSec * 1.75);
           } else {
             addCymbal(bufs, t, (s % 2 === 0 ? 0.10 : 0.08) * energy, s % 2 === 1 ? 'shaker' : 'hatClosed', rand, -0.38, 0.10);
           }
@@ -2758,47 +2861,58 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
           if (s === 0 && barInSec === 0 && isChorus) addCymbal(bufs, t, 0.36, 'crash', rand, -0.38, 0.28);
 
         } else if (st === 'metal') {
-          if (isBridge && barInSec < secLen - 2) {
-            if (s === 0 || s === 3 || s === 8) addKick(bufs, t, 0.86 * energy, 'metal', false, rand);
-            if (s === 8) addSnare(bufs, t, 0.90 * energy, rand, 'metal', 0.28);
-            if (s % 4 === 0) addCymbal(bufs, t, 0.28 * energy, s === 0 ? 'crash' : 'hatOpen', rand, 0.38, 0.22, stepSec * 2.2);
-          } else {
-            const kickHit = isChorus
-              ? (s === 0 || s === 2 || s === 4 || s === 6 || s === 8 || s === 10 || s === 12 || s === 14)
-              : (s === 0 || s === 2 || s === 3 || s === 6 || s === 8 || s === 10 || s === 11 || s === 14);
-            if (kickHit) addKick(bufs, t, (s % 4 === 0 ? 0.88 : 0.68) * energy, 'metal', false, rand);
-            if (s === 4 || s === 12) addSnare(bufs, t, 0.92 * energy, rand, 'metal', 0.28);
+          if (isChorus) {
+            // Blistering 16th-note double-kick in Metal Chorus!
+            addKick(bufs, t, (s % 2 === 0 ? 0.86 : 0.60) * energy, 'metal', false, rand);
+            if (s === 4 || s === 12) addSnare(bufs, t, 0.92 * energy, rand, 'metal', 0.26);
             if (isFill && s >= 12) {
               addTom(bufs, t, 0.64 * energy, 165 - (s - 12) * 24, -0.45 + (s - 12) * 0.3);
-            } else if (s % 4 === 0) {
-              const cym = (s === 0 && (barInSec % 2 === 0 || isChorus)) ? 'crash' : 'hatOpen';
-              addCymbal(bufs, t, (cym === 'crash' ? 0.36 : 0.24) * energy, cym, rand, s === 0 ? -0.44 : 0.44, 0.24, cym === 'crash' ? null : stepSec * 2.4);
+            } else if (s % 2 === 0) {
+              const cym = (s === 0 || s === 8) ? 'crash' : 'hatOpen';
+              addCymbal(bufs, t, (cym === 'crash' ? 0.34 : 0.20) * energy, cym, rand, s === 0 ? -0.44 : 0.44, 0.20, cym === 'crash' ? null : stepSec * 1.6);
+            }
+          } else {
+            // Relentless thrash gallop across Verse and Bridge (no half-time slowdowns!)
+            const kickHit = s === 0 || s === 2 || s === 3 || s === 6 || s === 8 || s === 10 || s === 11 || s === 14;
+            if (kickHit) addKick(bufs, t, (s % 4 === 0 ? 0.88 : 0.68) * energy, 'metal', false, rand);
+            if (s === 4 || s === 12) addSnare(bufs, t, 0.90 * energy, rand, 'metal', 0.26);
+            if (isFill && s >= 12) {
+              addTom(bufs, t, 0.64 * energy, 165 - (s - 12) * 24, -0.45 + (s - 12) * 0.3);
+            } else if (s % 2 === 0) {
+              const cym = (s === 0 && barInSec % 2 === 0) ? 'crash' : (s % 4 === 0 ? 'hatOpen' : 'hatClosed');
+              addCymbal(bufs, t, (cym === 'crash' ? 0.34 : s % 4 === 0 ? 0.22 : 0.14) * energy, cym, rand, s === 0 ? -0.44 : 0.44, 0.20, cym === 'hatOpen' ? stepSec * 1.6 : null);
             }
           }
 
         } else if (st === 'jazz') {
           if (s === 0 || s === 4 || s === 6 || s === 8 || s === 12 || s === 14) {
-            addCymbal(bufs, t, (s % 4 === 0 ? 0.34 : 0.22) * energy, 'jazzRide', rand, 0.44, 0.24);
+            addCymbal(bufs, t, (s % 4 === 0 ? 0.34 : 0.22) * energy, 'jazzRide', rand, 0.44, 0.22);
           }
           if (s === 4 || s === 12) addCymbal(bufs, t, 0.22 * energy, 'hatFoot', rand, -0.40, 0.12);
-          if (s === 0 || (s === 8 && b % 2 === 1)) addKick(bufs, t, 0.38 * energy, 'jazz', false, rand);
-          if ((s === 6 || s === 10 || s === 14 || (isFill && s >= 12)) && rand() < 0.56) {
-            addSnare(bufs, t, 0.26 * energy, rand, 'brush', 0.24, -0.28);
+          if (s === 0 || (s === 8 && b % 2 === 1)) addKick(bufs, t, 0.40 * energy, 'jazz', false, rand);
+          if (s === 4 || s === 12 || ((s === 6 || s === 10 || s === 14 || (isFill && s >= 12)) && rand() < 0.62)) {
+            addSnare(bufs, t, (s === 4 || s === 12 ? 0.22 : 0.26) * energy, rand, 'brush', 0.22, -0.28);
           }
 
         } else if (st === 'folk') {
-          if (s === 0 || s === 6 || s === 8) addKick(bufs, t, (s === 6 ? 0.38 : 0.54) * energy, 'bodhran', false, rand);
-          if (isChorus && (s === 4 || s === 12)) addCymbal(bufs, t, 0.11 * energy, 'tambourine', rand, 0.42, 0.16);
-          if (s % 2 === 0) addCymbal(bufs, t, (s % 4 === 2 ? 0.10 : 0.06) * energy, 'shaker', rand, 0.40, 0.10);
+          if (s === 0 || s === 6 || s === 8) addKick(bufs, t, (s === 6 ? 0.40 : 0.56) * energy, 'bodhran', false, rand);
+          if (s === 4 || s === 12) {
+            addSnare(bufs, t, 0.36 * energy, rand, 'brush', 0.16, -0.22);
+            if (isChorus) addCymbal(bufs, t, 0.14 * energy, 'tambourine', rand, 0.42, 0.16);
+          }
+          addCymbal(bufs, t, (s % 4 === 2 ? 0.14 : s % 2 === 0 ? 0.10 : 0.05) * energy, 'shaker', rand, 0.40, 0.10);
         }
       }
     }
 
     // 2. BASSLINES
-    const bassActive = !isIntro || barInSec >= Math.floor(secLen / 2) || st === 'classical' || st === 'jazz' || st === 'latin';
+    const bassActive = !isIntro || barInSec >= 1 || st === 'classical' || st === 'jazz' || st === 'latin';
     if (bassActive) {
       if (st === 'jazz') {
-        const walk = b % 2 === 0
+        const isAltDom = harm.scaleRoot && harm.scaleRoot !== track.root;
+        const walk = isAltDom
+          ? [bassMidi, bassMidi + 4, bassMidi + 7, bassMidi + 10]
+          : b % 2 === 0
           ? [bassMidi, extScaleNote(track.root, 'major', deg + 2, -2), extScaleNote(track.root, 'major', deg + 4, -2), nextBassMidi - 1]
           : [bassMidi, extScaleNote(track.root, 'major', deg + 4, -2), extScaleNote(track.root, 'major', deg + 1, -2), nextBassMidi + 1];
         for (let q = 0; q < 4; q++) {
@@ -2808,45 +2922,52 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
       } else if (st === 'metal' || st === 'rock') {
         const bSteps = st === 'metal'
           ? (isChorus ? [0, 2, 4, 6, 8, 10, 12, 14] : [0, 2, 3, 6, 8, 10, 11, 14])
-          : [0, 3, 6, 8, 12, 14];
-        for (const s of bSteps) {
+          : [0, 2, 4, 6, 8, 10, 12, 14];
+        for (let bi = 0; bi < bSteps.length; bi++) {
+          const s = bSteps[bi];
+          const nextS = bi + 1 < bSteps.length ? bSteps[bi + 1] : 16;
           const fillNote = (isFill && s >= 12) ? nextBassMidi + (s === 12 ? 3 : -2) : bassMidi;
-          addBass(bufs, stepTime(b, s), stepSec * (s === 2 ? 1.0 : 1.8), midiToFreq(fillNote), 0.54 * energy, st === 'metal' ? 'metalBass' : 'picked', rand);
+          addBass(bufs, stepTime(b, s), stepSec * Math.max(0.85, (nextS - s) * 0.92), midiToFreq(fillNote), 0.56 * energy, st === 'metal' ? 'metalBass' : 'picked', rand);
         }
       } else if (st === 'country' || st === 'folk') {
         addBass(bufs, stepTime(b, 0, 2), beatSec * 1.85, midiToFreq(bassMidi), 0.54 * energy, 'upright', rand);
         addBass(bufs, stepTime(b, 8, 2), beatSec * 1.45, midiToFreq(bassMidi + 7), 0.50 * energy, 'upright', rand);
         if (b % 2 === 1) {
           const walkUp = nextBassMidi > bassMidi ? nextBassMidi - 2 : nextBassMidi + 2;
-          addBass(bufs, stepTime(b, 14, 2), stepSec * 1.9, midiToFreq(walkUp), 0.42 * energy, 'upright', rand);
+          addBass(bufs, stepTime(b, 14, 2), stepSec * 1.85, midiToFreq(walkUp), 0.42 * energy, 'upright', rand);
         }
       } else if (st === 'classical') {
         addStringNote(bufs, stepTime(b, 0), beatSec * 2.9, midiToFreq(bassMidi), 0.28 * energy, -0.45, rand, 'cello');
         const passNote = b % 2 === 1 ? (nextBassMidi > bassMidi ? nextBassMidi - 1 : nextBassMidi + 2) : bassMidi + 7;
-        addStringNote(bufs, stepTime(b, 12), beatSec * 1.0, midiToFreq(passNote), 0.24 * energy, -0.45, rand, 'cello');
+        addStringNote(bufs, stepTime(b, 12), beatSec * 0.95, midiToFreq(passNote), 0.24 * energy, -0.45, rand, 'cello');
       } else if (st === 'latin') {
-        addBass(bufs, stepTime(b, 0, 2), stepSec * 3.5, midiToFreq(bassMidi), 0.42 * energy, 'fingerBass', rand);
-        addBass(bufs, stepTime(b, 6, 2), stepSec * 5.6, midiToFreq(bassMidi + 7), 0.58 * energy, 'fingerBass', rand);
-        addBass(bufs, stepTime(b, 14, 2), stepSec * 3.8, midiToFreq(nextBassMidi), 0.60 * energy, 'fingerBass', rand);
+        addBass(bufs, stepTime(b, 0, 2), stepSec * 2.8, midiToFreq(bassMidi), 0.48 * energy, 'fingerBass', rand);
+        addBass(bufs, stepTime(b, 6, 2), stepSec * 5.2, midiToFreq(bassMidi + 7), 0.58 * energy, 'fingerBass', rand);
+        addBass(bufs, stepTime(b, 14, 2), stepSec * 1.85, midiToFreq(nextBassMidi), 0.58 * energy, 'fingerBass', rand);
       } else if (st === 'edm') {
         if (!isBridge) {
           const bSteps = [0, 3, 6, 8, 10, 14];
           for (const s of bSteps) {
-            addBass(bufs, stepTime(b, s), stepSec * 2.1, midiToFreq(bassMidi), 0.44 * energy, 'sub', rand, 0, true);
-            addBass(bufs, stepTime(b, s), stepSec * 1.9, midiToFreq(bassMidi + 12), 0.30 * energy, 'synthBass', rand, 0, true);
+            addBass(bufs, stepTime(b, s), stepSec * 1.9, midiToFreq(bassMidi), 0.46 * energy, 'sub', rand, 0, true);
+            addBass(bufs, stepTime(b, s), stepSec * 1.8, midiToFreq(bassMidi + 12), 0.32 * energy, 'synthBass', rand, 0, true);
           }
+        } else if (barInSec < secLen - 2) {
+          // Warm sustained breakdown sub bass (cuts cleanly before final 2-bar riser build)
+          addBass(bufs, stepTime(b, 0), beatSec * 3.85, midiToFreq(bassMidi), 0.38 * energy, 'sub', rand, 0, false);
         }
       } else if (st === 'house') {
         const bSteps = [0, 3, 6, 10, 14];
         for (const s of bSteps) {
           const oct = (s === 6 || s === 14) ? 12 : 0;
-          addBass(bufs, stepTime(b, s), stepSec * 2.2, midiToFreq(bassMidi + oct), 0.52 * energy, 'houseOrgan', rand, 0, true);
+          addBass(bufs, stepTime(b, s), stepSec * 1.95, midiToFreq(bassMidi + oct), 0.52 * energy, 'houseOrgan', rand, 0, true);
         }
       } else if (st === 'pop') {
-        const bSteps = isChorus ? [0, 2, 4, 6, 8, 10, 12, 14] : [0, 6, 10, 14];
-        for (const s of bSteps) {
+        const bSteps = isChorus ? [0, 2, 4, 6, 8, 10, 12, 14] : [0, 4, 6, 8, 12, 14];
+        for (let bi = 0; bi < bSteps.length; bi++) {
+          const s = bSteps[bi];
+          const nextS = bi + 1 < bSteps.length ? bSteps[bi + 1] : 16;
           const oct = s === 14 ? 12 : 0;
-          addBass(bufs, stepTime(b, s), stepSec * (isChorus ? 1.8 : 2.5), midiToFreq(bassMidi + oct), 0.50 * energy, isChorus ? 'synthBass' : 'fingerBass', rand, 0, isChorus);
+          addBass(bufs, stepTime(b, s), stepSec * Math.max(0.95, (nextS - s) * 0.92), midiToFreq(bassMidi + oct), 0.52 * energy, isChorus ? 'synthBass' : 'fingerBass', rand, 0, isChorus);
         }
       }
     }
@@ -2864,29 +2985,34 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
 
     } else if (st === 'rock' || st === 'metal') {
       const chugSteps = st === 'metal'
-        ? (isBridge && barInSec < secLen - 2 ? [0, 8] : isChorus ? [0, 3, 6, 8, 11, 14] : [0, 2, 3, 6, 8, 10, 11, 14])
-        : (isBridge && barInSec < secLen - 2 ? [0, 6, 10, 14] : isChorus ? [0, 3, 6, 8, 10, 14] : [0, 3, 6, 8, 11, 14]);
+        ? (isChorus ? [0, 2, 4, 6, 8, 10, 12, 14] : [0, 2, 3, 6, 8, 10, 11, 14])
+        : (isChorus ? [0, 3, 6, 8, 10, 14] : [0, 2, 4, 6, 8, 10, 12, 14]);
       const baseGStyle = !isChorus && !(isBridge && barInSec < secLen - 2 && st === 'rock') ? 'palmMute' : 'distorted';
 
       if (st === 'rock' && isBridge && barInSec < secLen - 2) {
         const gCh = buildAcousticGuitarVoicing(cRoot, isMinor, 40);
-        for (let i = 0; i < 4; i++) {
-          const m = gCh[i + 1];
-          addGuitarNote(bufs, stepTime(b, i * 4, 2), beatSec * 1.4, midiToFreq(m), 0.24 * energy, rand, -0.45 + (i % 2) * 0.9, 'twang', { targetBus: 'ac', revSend: 0.32, delSend: 0.18, stereoOffsetMs: 9 });
+        for (let i = 0; i < 8; i++) {
+          const m = gCh[1 + (i % 4)];
+          addGuitarNote(bufs, stepTime(b, i * 2, 2), stepSec * 1.9, midiToFreq(m), 0.22 * energy, rand, -0.45 + (i % 2) * 0.9, 'twang', { targetBus: 'ac', revSend: 0.30, delSend: 0.18, stereoOffsetMs: 9 });
         }
       } else {
-        for (const h of chugSteps) {
+        for (let hi = 0; hi < chugSteps.length; hi++) {
+          const h = chugSteps[hi];
+          const nextH = hi + 1 < chugSteps.length ? chugSteps[hi + 1] : 16;
+          const gapSteps = Math.max(1, nextH - h);
           const isAccent = st === 'metal'
-            ? (isChorus ? (h === 0 || h === 8) : (h === 0 || h === 6 || h === 12))
+            ? (isChorus ? (h === 0 || h === 6 || h === 8 || h === 12) : (h === 0 || h === 6 || h === 12))
             : (h === 0 || h === 6 || h === 8 || h === 14);
           const noteStyle = (isChorus && !isAccent) ? 'palmMute' : (baseGStyle === 'palmMute' && isAccent && !isChorus) ? 'distorted' : baseGStyle;
-          const dur = noteStyle === 'palmMute' ? stepSec * 1.2 : beatSec * (isChorus ? 0.65 : 0.62);
+          // Strictly cap duration below next hit gap so adjacent chords NEVER intermodulate inside amp distortion!
+          const maxSafeDur = Math.max(stepSec * 0.85, (gapSteps * stepSec) - 0.015);
+          const dur = noteStyle === 'palmMute' ? Math.min(maxSafeDur, stepSec * 1.35) : Math.min(maxSafeDur, beatSec * 0.65);
           const riffNotes = noteStyle === 'palmMute' && st === 'metal' ? chordNotes.slice(0, 2) : chordNotes;
           riffNotes.forEach((m, idx) => {
-            const strumL = idx * (noteStyle === 'palmMute' ? 120 : 210);
-            const strumR = idx * (noteStyle === 'palmMute' ? 130 : 225);
-            const rDoubleDelay = 360 + Math.floor(randGtrR() * 240);
-            const gAmp = (noteStyle === 'palmMute' ? 0.36 : 0.27) * energy;
+            const strumL = idx * (noteStyle === 'palmMute' ? 110 : 190);
+            const strumR = idx * (noteStyle === 'palmMute' ? 120 : 205);
+            const rDoubleDelay = 360 + Math.floor(randGtrR() * 220);
+            const gAmp = (noteStyle === 'palmMute' ? 0.34 : 0.27) * energy;
             addGuitarNote(bufs, stepTime(b, h, 2) + strumL, dur, midiToFreq(m), gAmp, rand, -0.88, noteStyle, { targetBus: 'gtr' });
             addGuitarNote(bufs, stepTime(b, h, 2) + strumR + rDoubleDelay, dur, midiToFreq(m) * (1 + (randGtrR() - 0.5) * 0.0020), gAmp, randGtrR, 0.88, noteStyle, { targetBus: 'gtr' });
           });
@@ -2900,6 +3026,7 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
         { s: 4, type: 'down', vel: 0.16 },
         { s: 6, type: 'up', vel: 0.12 },
         { s: 8, type: 'bass', vel: 0.24 },
+        { s: 10, type: 'up', vel: 0.11 },
         { s: 12, type: 'down', vel: 0.16 },
         { s: 14, type: 'up', vel: 0.13 },
       ];
@@ -2912,7 +3039,7 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
           const sub = fullChord.slice(1);
           const notes = hit.type === 'up' ? [...sub].reverse().slice(0, 4) : sub;
           notes.forEach((m, idx) => {
-            addGuitarNote(bufs, baseT + idx * (hit.type === 'down' ? 420 : 280), beatSec * 0.90, midiToFreq(m), hit.vel * energy * 0.72, rand, -0.45 + idx * 0.24, 'acoustic', { targetBus: 'ac', stereoOffsetMs: 10 });
+            addGuitarNote(bufs, baseT + idx * (hit.type === 'down' ? 420 : 280), beatSec * 0.85, midiToFreq(m), hit.vel * energy * 0.72, rand, -0.45 + idx * 0.24, 'acoustic', { targetBus: 'ac', stereoOffsetMs: 10 });
           });
         }
       }
@@ -2931,30 +3058,31 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
         addGuitarNote(bufs, stepTime(b, fingerSteps[i], 2.5), beatSec * 1.35, midiToFreq(fn), 0.22 * energy, rand, 0.36, 'acoustic', { targetBus: 'ac', stereoOffsetMs: 11 });
       }
       if (isChorus) {
-        for (const h of [0, 6, 12]) {
+        // Off-beat bluegrass/Celtic mandolin chop on beats 2 & 4 ("&" / steps 2, 6, 10, 14)
+        for (const h of [2, 6, 10, 14]) {
           fullChord.slice(3).forEach((m, idx) => {
-            addGuitarNote(bufs, stepTime(b, h, 3) + idx * 320, beatSec * 0.85, midiToFreq(m + 5 * (idx % 2)), 0.13 * energy, rand, 0.45 - idx * 0.2, 'mandolin', { targetBus: 'ac' });
+            addGuitarNote(bufs, stepTime(b, h, 3) + idx * 240, stepSec * 1.65, midiToFreq(m), 0.12 * energy, rand, 0.45 - idx * 0.2, 'mandolin', { targetBus: 'ac' });
           });
         }
       }
 
     } else if (st === 'latin') {
-      const montunoSteps = [0, 3, 6, 8, 11, 14];
+      const montunoSteps = [0, 2, 3, 6, 8, 10, 11, 14];
       for (let mi = 0; mi < montunoSteps.length; mi++) {
         const s = montunoSteps[mi];
         const t = stepTime(b, s, 2);
         if (mi % 2 === 0) {
-          addPianoNote(bufs, t, stepSec * 2.2, midiToFreq(chordNotes[0] + 12), 0.19 * energy, -0.32, 'grand', 0.28, 0, rand);
+          addPianoNote(bufs, t, stepSec * 1.8, midiToFreq(chordNotes[0] + 12), 0.18 * energy, -0.32, 'grand', 0.26, 0, rand);
         } else {
           chordNotes.slice(1).forEach((m, idx) => {
-            addPianoNote(bufs, t, stepSec * 2.0, midiToFreq(m + 12), 0.16 * energy, 0.12 + idx * 0.22, 'grand', 0.28, 0, rand);
+            addPianoNote(bufs, t, stepSec * 1.8, midiToFreq(m + 12), 0.15 * energy, 0.12 + idx * 0.22, 'grand', 0.26, 0, rand);
           });
         }
       }
       const nChord = buildAcousticGuitarVoicing(cRoot, isMinor, 45);
-      const latinGtrSteps = [0, 3, 6, 10, 12];
+      const latinGtrSteps = [0, 2, 4, 6, 8, 10, 12, 14];
       for (let i = 0; i < latinGtrSteps.length; i++) {
-        addGuitarNote(bufs, stepTime(b, latinGtrSteps[i], 2), beatSec * 1.1, midiToFreq(nChord[1 + (i % 4)]), 0.20 * energy, rand, -0.45 + (i % 2) * 0.35, 'nylon', { targetBus: 'ac', stereoOffsetMs: 8 });
+        addGuitarNote(bufs, stepTime(b, latinGtrSteps[i], 2), beatSec * 0.9, midiToFreq(nChord[1 + (i % 4)]), 0.19 * energy, rand, -0.45 + (i % 2) * 0.35, 'nylon', { targetBus: 'ac', stereoOffsetMs: 8 });
       }
 
     } else if (st === 'edm') {
@@ -2967,45 +3095,48 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
           });
         }
       } else {
-        const arpSteps = [0, 3, 6, 8, 10, 12, 14];
+        const isLastBridgeBar = isBridge && barInSec === secLen - 1;
+        const arpSteps = [0, 2, 3, 6, 8, 10, 12, 14];
         for (let ai = 0; ai < arpSteps.length; ai++) {
+          if (isLastBridgeBar && arpSteps[ai] >= 12) continue;
           const m = chordNotes[ai % chordNotes.length] + (ai >= 4 ? 12 : 0);
-          addSynthVoice(bufs, stepTime(b, arpSteps[ai]), stepSec * 1.85, midiToFreq(m), 0.18 * energy, -0.52 + (ai % 3) * 0.52, 'pluckSynth', { cutoffHz: filterOpen, sidechain: !isBridge, revSend: 0.32, delSend: 0.26, rand, width: 0.85 });
+          addSynthVoice(bufs, stepTime(b, arpSteps[ai]), stepSec * 1.65, midiToFreq(m), 0.21 * energy, -0.52 + (ai % 3) * 0.52, 'pluckSynth', { cutoffHz: filterOpen, sidechain: !isBridge, revSend: 0.30, delSend: 0.24, rand, width: 0.85 });
         }
-        chordNotes.slice(0, 2).forEach((m, idx) => {
-          addSynthVoice(bufs, stepTime(b, 0), beatSec * 3.9, midiToFreq(m), 0.12 * energy, idx === 0 ? -0.60 : 0.60, 'warmPad', { cutoffHz: filterOpen * 0.70, sidechain: !isBridge, revSend: 0.36, delSend: 0, rand, width: 0.85 });
+        const padNotes = isBridge ? chordNotes : chordNotes.slice(0, 2);
+        padNotes.forEach((m, idx) => {
+          addSynthVoice(bufs, stepTime(b, 0), beatSec * (isLastBridgeBar ? 2.95 : 3.9), midiToFreq(m), (isBridge ? 0.17 : 0.13) * energy, -0.60 + (padNotes.length > 1 ? (idx / (padNotes.length - 1)) * 1.2 : 0.60), 'warmPad', { cutoffHz: filterOpen * 0.82, sidechain: !isBridge, revSend: 0.32, delSend: 0, rand, width: 0.88 });
         });
       }
 
     } else if (st === 'house') {
       const padCutoff = isChorus ? 2400 : isBridge ? 1250 : 600 + (barInSec / secLen) * 1200;
       chordNotes.slice(0, 3).forEach((m, idx) => {
-        addSynthVoice(bufs, stepTime(b, 0), beatSec * 3.9, midiToFreq(m), 0.10 * energy, -0.58 + idx * 0.58, 'warmPad', { cutoffHz: padCutoff, sidechain: true, revSend: 0.36, delSend: 0, rand, width: 0.88 });
+        addSynthVoice(bufs, stepTime(b, 0), beatSec * 3.9, midiToFreq(m), 0.10 * energy, -0.58 + idx * 0.58, 'warmPad', { cutoffHz: padCutoff, sidechain: true, revSend: 0.34, delSend: 0, rand, width: 0.88 });
       });
       const pianoSteps = isChorus ? [0, 3, 6, 10, 14] : isIntro ? [0, 6] : [0, 6, 10];
       for (const s of pianoSteps) {
         chordNotes.forEach((m, idx) => {
-          addPianoNote(bufs, stepTime(b, s), stepSec * 2.1, midiToFreq(m), 0.15 * energy, -0.42 + idx * 0.28, 'housePiano', 0.30, 0.20, rand);
+          addPianoNote(bufs, stepTime(b, s), stepSec * 2.1, midiToFreq(m), 0.15 * energy, -0.42 + idx * 0.28, 'housePiano', 0.28, 0.18, rand);
         });
       }
 
     } else if (st === 'pop') {
-      const pSteps = isChorus ? [0, 4, 8, 12] : [0, 6, 12];
+      const pSteps = isChorus ? [0, 4, 8, 12] : [0, 3, 6, 8, 12];
       for (const s of pSteps) {
         chordNotes.forEach((m, idx) => {
-          addPianoNote(bufs, stepTime(b, s, 2) + idx * 80, beatSec * 1.35, midiToFreq(m), 0.16 * energy, -0.40 + idx * 0.40, 'grand', 0.28, 0.08, rand);
+          addPianoNote(bufs, stepTime(b, s, 2) + idx * 80, beatSec * 1.15, midiToFreq(m), 0.16 * energy, -0.40 + idx * 0.40, 'grand', 0.26, 0.08, rand);
         });
       }
       if (isVerse || isBridge) {
         const gSteps = [0, 3, 6, 10, 14];
         for (let gi = 0; gi < gSteps.length; gi++) {
           const m = chordNotes[gi % chordNotes.length] + 12;
-          addGuitarNote(bufs, stepTime(b, gSteps[gi], 2), stepSec * 1.65, midiToFreq(m), 0.17 * energy, rand, 0.48, 'twang', { targetBus: 'ac', delSend: 0.22, stereoOffsetMs: 10 });
+          addGuitarNote(bufs, stepTime(b, gSteps[gi], 2), stepSec * 1.65, midiToFreq(m), 0.17 * energy, rand, 0.48, 'twang', { targetBus: 'ac', delSend: 0.20, stereoOffsetMs: 10 });
         }
       }
       if (isChorus) {
         chordNotes.forEach((m, idx) => {
-          addSynthVoice(bufs, stepTime(b, 0), beatSec * 3.9, midiToFreq(m), 0.13 * energy, -0.62 + idx * 0.62, 'supersaw', { cutoffHz: 3500, sidechain: true, revSend: 0.34, delSend: 0.14, rand, width: 0.88 });
+          addSynthVoice(bufs, stepTime(b, 0), beatSec * 3.9, midiToFreq(m), 0.13 * energy, -0.62 + idx * 0.62, 'supersaw', { cutoffHz: 3500, sidechain: true, revSend: 0.30, delSend: 0.14, rand, width: 0.88 });
         });
       }
 
@@ -3025,14 +3156,14 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
       for (let i = 0; i < 8; i++) {
         const m = chordNotes[arpPattern[i] % chordNotes.length] + (i === 2 || i === 6 ? 12 : 0);
         const swell = 0.85 + 0.15 * Math.sin((i / 7) * Math.PI);
-        addPianoNote(bufs, stepTime(b, i * 2, 3), beatSec * 1.45, midiToFreq(m), 0.17 * energy * swell, -0.28 + (i % 4) * 0.18, 'grand', 0.36, 0, rand);
+        addPianoNote(bufs, stepTime(b, i * 2, 3), beatSec * 1.45, midiToFreq(m), 0.17 * energy * swell, -0.28 + (i % 4) * 0.18, 'grand', 0.34, 0, rand);
       }
     }
 
     // 4. IDIOMATIC LEAD / MELODY
     const leadActive =
       st === 'classical' ? (!isIntro && !isOutro) :
-      (st === 'rock' || st === 'metal') ? ((isChorus && (barInSec % 2 === 1 || barInSec >= secLen - 2)) || (isBridge && barInSec >= secLen - 4)) :
+      (st === 'rock' || st === 'metal') ? (isChorus || (isBridge && barInSec >= 2)) :
       isChorus || isBridge || (isVerse && barInSec >= 2);
 
     if (leadActive) {
@@ -3044,6 +3175,7 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
       for (const ev of mData.events) {
         if (ev.step < startStep || ev.step >= endStep) continue;
         const s = ev.step - startStep;
+        if (st === 'edm' && isBridge && barInSec === secLen - 1 && s >= 12) continue;
         if ((isVerse && !isChorus && st !== 'jazz' && st !== 'classical') && (barInSec % 4 === 3 && s > 8)) continue;
 
         const t = stepTime(b, s, isAcoustic ? 2.2 : 0);
@@ -3055,18 +3187,18 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
         if (st === 'classical') {
           addStringNote(bufs, t, dur, freq, 0.28 * velAmp, 0.28, rand, 'soloViolin');
         } else if (st === 'folk') {
-          if (ev.ornament) {
-            addWindOrBrass(bufs, t - 0.022 * SR, 0.026, midiToFreq(ev.midi + 2), 0.12 * velAmp, 0.18, 'whistle', rand, 0.28, 0.08);
+          if (ev.ornament && ev.ornMidi > 0) {
+            addWindOrBrass(bufs, t - 0.028 * SR, 0.030, midiToFreq(ev.ornMidi), 0.11 * velAmp, 0.18, 'whistle', rand, 0.24, 0.06);
           }
-          addWindOrBrass(bufs, t, dur, freq, 0.24 * velAmp, 0.18, 'whistle', rand, 0.34, 0.10, gFreq);
+          addWindOrBrass(bufs, t, dur, freq, 0.24 * velAmp, 0.18, 'whistle', rand, 0.30, 0.10, gFreq);
         } else if (st === 'jazz') {
           const jInst = isBridge ? 'vibe' : 'sax';
-          addWindOrBrass(bufs, t, dur, freq, (jInst === 'vibe' ? 0.27 : 0.26) * velAmp, -0.18, jInst, rand, 0.30, 0.10, gFreq);
+          addWindOrBrass(bufs, t, dur, freq, (jInst === 'vibe' ? 0.27 : 0.26) * velAmp, -0.18, jInst, rand, 0.28, 0.10, gFreq);
         } else if (st === 'country') {
           const startFreq = ev.bendSemis ? midiToFreq(ev.midi - ev.bendSemis) : freq;
           addGuitarNote(bufs, t, Math.max(beatSec * 0.75, dur), startFreq, (isBridge ? 0.21 : 0.24) * velAmp, rand, 0.22, 'twang', {
             targetBus: 'ac',
-            revSend: 0.28,
+            revSend: 0.26,
             delSend: 0.14,
             bendSemis: ev.bendSemis,
             bendDelaySec: 0.016,
@@ -3084,10 +3216,10 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
             vibDepth: dur > beatSec * 0.90 ? 0.0036 : 0,
           });
         } else if (st === 'latin') {
-          const lInst = isChorus ? 'brass' : 'whistle';
-          addWindOrBrass(bufs, t, dur, freq, (lInst === 'whistle' ? 0.17 : 0.22) * velAmp, 0.08, lInst, rand, 0.30, 0.14, gFreq);
+          const lInst = isChorus ? 'brass' : 'marimba';
+          addWindOrBrass(bufs, t, dur, freq, (lInst === 'marimba' ? 0.26 : 0.22) * velAmp, 0.08, lInst, rand, 0.28, 0.12, gFreq);
         } else if (st === 'house') {
-          addPianoNote(bufs, t, Math.max(beatSec * 0.8, dur), freq * (isChorus ? 1.0 : 1.0), 0.32 * velAmp, 0.22, 'rhodes', 0.34, 0.20, rand);
+          addPianoNote(bufs, t, Math.max(beatSec * 0.8, dur), freq, 0.24 * velAmp, 0.22, 'rhodes', 0.30, 0.18, rand);
         } else if (st === 'edm') {
           const lStyle = isChorus ? 'anthemLead' : 'pluckSynth';
           addSynthVoice(bufs, t, Math.max(stepSec * 1.8, dur), freq, (isChorus ? 0.23 : 0.21) * velAmp, 0.08, lStyle, {
