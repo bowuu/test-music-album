@@ -238,7 +238,7 @@
     <header>
       <div>
         <h1>Test Music Album Generator</h1>
-        <p class="subtitle">2-Disc, 10-Track synthesized test album (MP3 V0, FLAC, Opus) — runs 100% in your browser.</p>
+        <p class="subtitle">2-Disc, 10-Track synthesized test album (MP3 V0, FLAC, Opus, WAV) — runs 100% in your browser.</p>
       </div>
     </header>
 
@@ -416,6 +416,7 @@
         const imgData = new ImageData(new Uint8ClampedArray(buffer), 1024, 1024);
         coverCtx.putImageData(imgData, 0, 0);
         const blob = await new Promise((res) => coverCanvas.toBlob(res, 'image/jpeg', 0.92));
+        if (!blob) throw new Error('Failed to encode 1024×1024 cover JPEG.');
         coverJpegBytes = new Uint8Array(await blob.arrayBuffer());
         coverStatus.textContent = '1024×1024 cover.jpg ready';
         generateBtn.disabled = false;
@@ -523,8 +524,17 @@
           needsLame ? getMp3Encoder() : Promise.resolve(null),
         ]);
 
+        const sanitizePathPart = (s, fallback) => {
+          const clean = String(s || '')
+            .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
+            .replace(/^\.+|\.+$/g, '')
+            .trim();
+          return clean || fallback;
+        };
         const zipFiles = {};
-        const folderPath = `${albumMeta.artist}/${albumMeta.album} (${albumMeta.year})`;
+        const artistDir = sanitizePathPart(albumMeta.artist, ALBUM_META.artist);
+        const albumDirName = `${sanitizePathPart(albumMeta.album, ALBUM_META.album)} (${sanitizePathPart(albumMeta.year, ALBUM_META.year)})`;
+        const folderPath = `${artistDir}/${albumDirName}`;
         zipFiles[`${folderPath}/cover.jpg`] = coverJpegBytes;
 
         if (ffmpeg) {
@@ -534,60 +544,59 @@
         const totalSteps = TRACKS.length;
         let completed = 0;
 
-        for (let idx = 0; idx < TRACKS.length; idx++) {
-          const tr = TRACKS[idx];
-          const numStr = String(tr.num).padStart(2, '0');
-          setProgress((completed / totalSteps) * 95 + 3, `Synthesizing ${tr.title}…`);
+        try {
+          for (let idx = 0; idx < TRACKS.length; idx++) {
+            const tr = TRACKS[idx];
+            const numStr = String(tr.num).padStart(2, '0');
+            setProgress((completed / totalSteps) * 95 + 3, `Synthesizing ${tr.title}…`);
 
-          const { buffer, durationSec } = await runWorkerTask({ type: 'track', index: idx, seed });
-          const pcmFloat32 = new Float32Array(buffer);
-          const pcmBytes = new Uint8Array(buffer);
-          const durStr = formatDuration(durationSec);
+            const { buffer, durationSec } = await runWorkerTask({ type: 'track', index: idx, seed });
+            const pcmFloat32 = new Float32Array(buffer);
+            const pcmBytes = new Uint8Array(buffer);
+            const durStr = formatDuration(durationSec);
 
-          if (ffmpeg) {
-            await ffmpeg.writeFile('input.f32', pcmBytes);
-          }
+            const fileName = `${tr.disc}-${numStr} - ${tr.title}.${format.ext}`;
+            setProgress((completed / totalSteps) * 95 + 3, `Encoding ${fileName}…`);
 
-          const fileName = `${tr.disc}-${numStr} - ${tr.title}.${format.ext}`;
-          setProgress((completed / totalSteps) * 95 + 3, `Encoding ${fileName}…`);
-
-          let encoded;
-          if (format.ext === 'wav') {
-            encoded = encodeWav(pcmFloat32, format.bitDepth, format.sampleRate);
-          } else if (format.id === 'mp3') {
-            encoded = encodeMp3WithLame(pcmFloat32, tr, albumMeta, coverJpegBytes, Mp3Encoder);
-          } else {
-            const outName = `out.${format.ext}`;
-            // libopus in prebuilt @ffmpeg/core WASM crashes with memory access out of bounds;
-            // use FFmpeg's built-in opus encoder in the browser while keeping libopus for CLI.
-            const browserFormat = format.id === 'opus'
-              ? { ...format, codecArgs: ['-c:a', 'opus', '-strict', '-2', '-b:a', '192k'] }
-              : format;
-            const args = buildFfmpegTrackArgs(tr, browserFormat, {
-              inputPath: 'input.f32',
-              coverInputPath: 'cover.jpg',
-              outputPath: outName,
-              albumMeta,
-            });
-            const exitCode = await ffmpeg.exec(args);
-            if (exitCode !== 0) {
-              throw new Error(`ffmpeg failed on ${fileName} (exit code ${exitCode})`);
+            let encoded;
+            if (format.ext === 'wav') {
+              encoded = encodeWav(pcmFloat32, format.bitDepth, format.sampleRate);
+            } else if (format.id === 'mp3') {
+              encoded = encodeMp3WithLame(pcmFloat32, tr, albumMeta, coverJpegBytes, Mp3Encoder);
+            } else {
+              const outName = `out.${format.ext}`;
+              // libopus in prebuilt @ffmpeg/core WASM crashes with memory access out of bounds;
+              // use FFmpeg's built-in opus encoder in the browser while keeping libopus for CLI.
+              const browserFormat = format.id === 'opus'
+                ? { ...format, codecArgs: ['-c:a', 'opus', '-strict', '-2', '-b:a', '192k'] }
+                : format;
+              const args = buildFfmpegTrackArgs(tr, browserFormat, {
+                inputPath: 'input.f32',
+                coverInputPath: 'cover.jpg',
+                outputPath: outName,
+                albumMeta,
+              });
+              try {
+                await ffmpeg.writeFile('input.f32', pcmBytes);
+                const exitCode = await ffmpeg.exec(args);
+                if (exitCode !== 0) {
+                  throw new Error(`ffmpeg failed on ${fileName} (exit code ${exitCode})`);
+                }
+                encoded = await ffmpeg.readFile(outName);
+              } finally {
+                await ffmpeg.deleteFile(outName).catch(() => {});
+                await ffmpeg.deleteFile('input.f32').catch(() => {});
+              }
             }
-            encoded = await ffmpeg.readFile(outName);
-            await ffmpeg.deleteFile(outName);
+
+            zipFiles[`${folderPath}/${fileName}`] = encoded;
+            completed++;
+            appendLog(`[${completed}/${totalSteps}] ${fileName} (${durStr} | ${tr.genre})`);
           }
-
-          zipFiles[`${folderPath}/${fileName}`] = encoded;
-          completed++;
-          appendLog(`[${completed}/${totalSteps}] ${fileName} (${durStr} | ${tr.genre})`);
-
+        } finally {
           if (ffmpeg) {
-            await ffmpeg.deleteFile('input.f32');
+            await ffmpeg.deleteFile('cover.jpg').catch(() => {});
           }
-        }
-
-        if (ffmpeg) {
-          await ffmpeg.deleteFile('cover.jpg');
         }
 
         setProgress(98, 'Building .zip archive…');
