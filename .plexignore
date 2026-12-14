@@ -1,7 +1,10 @@
-# Ignore generator scripts, docs, and temporary files
+# Ignore generator scripts, web app, docs, and temporary files
 generate_album.mjs
+album_core.mjs
+index.html
 *.mjs
 *.js
+*.html
 *.py
 *.ps1
 *.sh
