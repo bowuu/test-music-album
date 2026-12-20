@@ -2,6 +2,10 @@
 generate_album.mjs
 album_core.mjs
 index.html
+vendor/
+*.wasm
+*.md
+LICENSE
 *.mjs
 *.js
 *.html

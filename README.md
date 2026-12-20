@@ -10,8 +10,8 @@ A free, ready-to-use 2-disc, 10-track synthesized test album for trying out musi
 - Pick your preferred format: **MP3**, **FLAC**, **Opus**, or **WAV**.
 - Customize **Album**, **Artist**, **Album Artist**, **Year**, or **Variation Seed** (use **Re-roll** for fresh melodies).
 - Click **Generate & Download .zip** — everything runs locally in your browser via a Web Worker with nothing to install.
-  - **MP3** (`lamejs`) and **WAV** (pure JS) encode immediately with no extra download.
-  - **FLAC** and **Opus** download ~32 MB for vendored `ffmpeg.wasm` on first run.
+  - **MP3** (`lamejs`, CBR 256 kbps) and **WAV** (pure JS with RIFF INFO tags) encode immediately in the browser with no extra download.
+  - **FLAC** and **Opus** (FFmpeg native `opus` encoder) download ~32 MB for vendored `ffmpeg.wasm` on first run.
   - Archives are packaged as fast, uncompressed `.zip` files (`fflate`) ready for immediate playback or server import.
 - Want to run the web app locally? Serve the repo over HTTP (e.g. `python -m http.server`) rather than opening `index.html` over `file://`, since browsers block ES module Web Workers on `file://`.
 
@@ -32,7 +32,7 @@ Don't want to wait for browser generation? Grab ready-made `.zip` files for ever
 
 ## For Developers (Command-Line Usage)
 
-If you'd like to generate the album from the terminal (requires **Node.js 18+** and **`ffmpeg`** on `PATH`, with zero npm dependencies):
+If you'd like to generate the album from the terminal (requires **Node.js 18+**, zero npm dependencies; uses **`ffmpeg`** on `PATH` when available, or falls back to vendored `vendor/ffmpeg/` WASM):
 
 ```bash
 # Default (MP3 V0):
@@ -51,7 +51,7 @@ node generate_album.mjs --format flac --regen-cover --out ./output
 node generate_album.mjs --help
 ```
 
-CLI encodes (MP3, FLAC, Opus) apply FFmpeg `loudnorm` (`-14 LUFS`, `-1.0 dBTP`), and running inside the repository root automatically creates `.plexignore` so Plex ignores project source files.
+All formats are BS.1770-normalized to `-14 LUFS` in pure JS (`--loudnorm` optionally enables FFmpeg's single-pass `loudnorm` pass), and running inside the repository root creates `.plexignore` if missing. Run regression tests with `node --test`.
 
 ## License
 

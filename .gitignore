@@ -2,6 +2,8 @@
 Thumbs.db
 desktop.ini
 temp/
+dist/
+release-assets/
 *.wav
 *.tmp
 *.raw

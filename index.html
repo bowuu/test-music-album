@@ -132,7 +132,8 @@
     @media (max-width: 520px) {
       .fields { grid-template-columns: 1fr; }
     }
-    label.field {
+    label.field,
+    div.field {
       display: flex;
       flex-direction: column;
       gap: 0.25rem;
@@ -278,26 +279,27 @@
           </label>
           <label class="field">
             Year
-            <input type="text" id="metaYear" />
+            <input type="text" id="metaYear" maxlength="16" placeholder="2026" />
           </label>
-          <label class="field">
-            Variation Seed
+          <div class="field">
+            <label for="metaSeed">Variation Seed</label>
             <div class="seed-row">
               <input type="number" id="metaSeed" min="0" max="4294967295" step="1" />
               <button type="button" class="secondary" id="rerollSeedBtn" title="Generate a new random seed">Re-roll</button>
             </div>
-          </label>
+          </div>
         </div>
 
         <div class="actions">
           <button id="generateBtn" class="primary" disabled>Generate &amp; Download .zip</button>
-          <span class="hint">MP3 (<code>lamejs</code>) &amp; WAV run instantly; FLAC/Opus download ~32 MB for <code>ffmpeg.wasm</code> on first run.</span>
+          <button id="cancelBtn" class="secondary" type="button" hidden>Cancel</button>
+          <span class="hint">MP3 (<code>lamejs</code> CBR 256) &amp; WAV (RIFF INFO) run instantly; FLAC/Opus download ~32 MB for <code>ffmpeg.wasm</code> on first run.</span>
         </div>
 
         <div class="progress-wrap" id="progressWrap">
           <progress id="progressBar" value="0" max="100"></progress>
           <div class="status-line">
-            <span id="statusText">Idle</span>
+            <span id="statusText" aria-live="polite">Idle</span>
             <span id="pctText">0%</span>
           </div>
           <pre id="log"></pre>
@@ -310,10 +312,8 @@
     import {
       ALBUM_META,
       FORMATS,
-      SR,
       TRACKS,
       buildFfmpegTrackArgs,
-      buildId3v23Tag,
       encodeWav,
       formatDuration,
     } from './album_core.mjs';
@@ -327,6 +327,7 @@
     const coverStatus = document.getElementById('coverStatus');
     const formatList = document.getElementById('formatList');
     const generateBtn = document.getElementById('generateBtn');
+    const cancelBtn = document.getElementById('cancelBtn');
     const progressWrap = document.getElementById('progressWrap');
     const progressBar = document.getElementById('progressBar');
     const statusText = document.getElementById('statusText');
@@ -346,6 +347,24 @@
       return buf[0] % 1000000;
     }
 
+    function parseSeedInput(raw) {
+      const trimmed = String(raw ?? '').trim();
+      if (!/^\d+$/.test(trimmed)) return randomSeed();
+      const n = Number(trimmed);
+      if (!Number.isSafeInteger(n) || n < 0 || n > 4294967295) return randomSeed();
+      return n >>> 0;
+    }
+
+    function sanitizePathPart(s, fallback) {
+      let clean = String(s || '')
+        .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
+        .replace(/^[.\s]+|[.\s]+$/g, '');
+      if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(clean)) {
+        clean = `_${clean}`;
+      }
+      return clean || fallback;
+    }
+
     metaAlbum.value = ALBUM_META.album;
     metaArtist.value = ALBUM_META.artist;
     metaAlbumArtist.value = ALBUM_META.albumArtist;
@@ -356,22 +375,58 @@
       metaSeed.value = String(randomSeed());
     });
 
+    const BROWSER_FORMAT_META = {
+      mp3: {
+        label: 'MP3 CBR 256 kbps',
+        description: '44.1 kHz stereo MP3 (lamejs CBR 256 in browser, ID3v2.3, embedded cover; CLI uses V0)',
+      },
+      opus: {
+        label: 'Opus 128 kbps',
+        description: '48 kHz stereo Opus at 128 kbps (FFmpeg native opus in browser, folder cover.jpg; CLI uses libopus)',
+      },
+      wav: {
+        label: 'WAV 16-bit (1411 kbps)',
+        description: '44.1 kHz 16-bit stereo PCM with RIFF INFO tags & folder cover.jpg',
+      },
+    };
+
     for (const fmt of Object.values(FORMATS)) {
+      const uiMeta = BROWSER_FORMAT_META[fmt.id] || fmt;
       const label = document.createElement('label');
       label.className = 'format-opt';
-      label.innerHTML = `
-        <input type="radio" name="format" value="${fmt.id}" ${fmt.id === 'mp3' ? 'checked' : ''} />
-        <div>
-          <strong>${fmt.label} (.${fmt.ext})</strong>
-          <span>${fmt.description}</span>
-        </div>
-      `;
+      const input = document.createElement('input');
+      input.type = 'radio';
+      input.name = 'format';
+      input.value = fmt.id;
+      if (fmt.id === 'mp3') input.checked = true;
+      const body = document.createElement('div');
+      const strong = document.createElement('strong');
+      strong.textContent = `${uiMeta.label} (.${fmt.ext})`;
+      const desc = document.createElement('span');
+      desc.textContent = uiMeta.description;
+      body.append(strong, desc);
+      label.append(input, body);
       formatList.appendChild(label);
     }
 
+    const MAX_LOG_LINES = 400;
+    let logLines = [];
+    let logFlushScheduled = false;
+    function resetLog() {
+      logLines = [];
+      logEl.textContent = '';
+    }
     function appendLog(line) {
-      logEl.textContent += line + '\n';
-      logEl.scrollTop = logEl.scrollHeight;
+      logLines.push(line);
+      if (logLines.length > MAX_LOG_LINES) logLines.splice(0, logLines.length - MAX_LOG_LINES);
+      if (!logFlushScheduled) {
+        logFlushScheduled = true;
+        requestAnimationFrame(() => {
+          logFlushScheduled = false;
+          logEl.textContent = logLines.join('\n');
+          logEl.scrollTop = logEl.scrollHeight;
+        });
+      }
     }
 
     function setProgress(pct, text) {
@@ -380,39 +435,79 @@
       statusText.textContent = text;
     }
 
-    const worker = new Worker('./synth.worker.js', { type: 'module' });
-    let coverJpegBytes = null;
+    function createWorkerClient() {
+      const w = new Worker('./synth.worker.js', { type: 'module' });
+      let nextId = 1;
+      const pending = new Map();
+      let dead = false;
 
-    function runWorkerTask(payload) {
-      return new Promise((resolve, reject) => {
-        const onMsg = (e) => {
-          const data = e.data;
-          if (data.type === 'error') {
-            cleanup();
-            reject(new Error(data.message));
-          } else if (data.type === payload.type && (payload.index === undefined || data.index === payload.index)) {
-            cleanup();
-            resolve(data);
-          }
-        };
-        const onErr = (err) => {
-          cleanup();
-          reject(new Error(err.message || 'Worker error'));
-        };
-        const cleanup = () => {
-          worker.removeEventListener('message', onMsg);
-          worker.removeEventListener('error', onErr);
-        };
-        worker.addEventListener('message', onMsg);
-        worker.addEventListener('error', onErr);
-        worker.postMessage(payload);
+      const failAll = (err) => {
+        dead = true;
+        for (const p of pending.values()) p.reject(err);
+        pending.clear();
+      };
+
+      w.addEventListener('message', (e) => {
+        const data = e.data || {};
+        const entry = pending.get(data.id);
+        if (!entry) return;
+        pending.delete(data.id);
+        if (data.type === 'error') entry.reject(new Error(data.message));
+        else entry.resolve(data);
       });
+      w.addEventListener('error', (err) => {
+        failAll(new Error(err.message || 'Worker error'));
+      });
+
+      return {
+        get isDead() { return dead; },
+        run(payload, transfer = [], signal = null) {
+          if (dead) return Promise.reject(new Error('Worker terminated'));
+          if (signal?.aborted) return Promise.reject(new DOMException('Cancelled', 'AbortError'));
+          const id = nextId++;
+          return new Promise((resolve, reject) => {
+            const onAbort = () => {
+              pending.delete(id);
+              reject(new DOMException('Cancelled', 'AbortError'));
+            };
+            if (signal) signal.addEventListener('abort', onAbort, { once: true });
+            pending.set(id, {
+              resolve: (val) => {
+                if (signal) signal.removeEventListener('abort', onAbort);
+                resolve(val);
+              },
+              reject: (err) => {
+                if (signal) signal.removeEventListener('abort', onAbort);
+                reject(err);
+              },
+            });
+            w.postMessage({ ...payload, id }, transfer);
+          });
+        },
+        terminate() {
+          failAll(new DOMException('Cancelled', 'AbortError'));
+          w.terminate();
+        },
+      };
     }
+
+    let synthClient = createWorkerClient();
+    let mp3Client = null;
+    function getSynthClient() {
+      if (!synthClient || synthClient.isDead) synthClient = createWorkerClient();
+      return synthClient;
+    }
+    function getMp3Client() {
+      if (!mp3Client || mp3Client.isDead) mp3Client = createWorkerClient();
+      return mp3Client;
+    }
+
+    let coverJpegBytes = null;
 
     // Render cover art preview on load
     (async () => {
       try {
-        const { buffer } = await runWorkerTask({ type: 'cover' });
+        const { buffer } = await getSynthClient().run({ type: 'cover' });
         const imgData = new ImageData(new Uint8ClampedArray(buffer), 1024, 1024);
         coverCtx.putImageData(imgData, 0, 0);
         const blob = await new Promise((res) => coverCanvas.toBlob(res, 'image/jpeg', 0.92));
@@ -445,49 +540,14 @@
       return ffmpeg;
     }
 
-    let lameModPromise = null;
-    async function getMp3Encoder() {
-      if (!lameModPromise) {
-        appendLog('Loading lamejs MP3 encoder (~150 KB)…');
-        lameModPromise = import('https://esm.sh/@breezystack/lamejs@1.2.7').then((m) => m.Mp3Encoder);
-      }
-      return lameModPromise;
-    }
-
-    function encodeMp3WithLame(interleavedFloat32, track, albumMeta, coverBytes, Mp3Encoder) {
-      const n = interleavedFloat32.length / 2;
-      const left = new Int16Array(n);
-      const right = new Int16Array(n);
-      for (let i = 0; i < n; i++) {
-        const l = Math.max(-1, Math.min(1, interleavedFloat32[i * 2]));
-        const r = Math.max(-1, Math.min(1, interleavedFloat32[i * 2 + 1]));
-        left[i] = Math.round(l < 0 ? l * 32768 : l * 32767);
-        right[i] = Math.round(r < 0 ? r * 32768 : r * 32767);
-      }
-
-      const encoder = new Mp3Encoder(2, SR, 256);
-      const chunks = [buildId3v23Tag(track, albumMeta, coverBytes)];
-      const blockSize = 1152;
-      for (let i = 0; i < n; i += blockSize) {
-        const buf = encoder.encodeBuffer(
-          left.subarray(i, i + blockSize),
-          right.subarray(i, i + blockSize)
-        );
-        if (buf.length > 0) chunks.push(buf);
-      }
-      const tail = encoder.flush();
-      if (tail.length > 0) chunks.push(tail);
-
-      let totalLen = 0;
-      for (const c of chunks) totalLen += c.length;
-      const out = new Uint8Array(totalLen);
-      let off = 0;
-      for (const c of chunks) {
-        out.set(c, off);
-        off += c.length;
-      }
-      return out;
-    }
+    let activeAbort = null;
+    cancelBtn.addEventListener('click', () => {
+      if (!activeAbort) return;
+      activeAbort.abort();
+      if (synthClient) { synthClient.terminate(); synthClient = null; }
+      if (mp3Client) { mp3Client.terminate(); mp3Client = null; }
+      if (ffmpegInstance) { ffmpegInstance.terminate(); ffmpegInstance = null; }
+    });
 
     generateBtn.addEventListener('click', async () => {
       const selectedEl = document.querySelector('input[name="format"]:checked');
@@ -496,6 +556,10 @@
         return;
       }
       const format = FORMATS[selectedEl.value];
+      if (!format) {
+        alert('Unsupported format selected.');
+        return;
+      }
       const needsFfmpeg = format.id === 'flac' || format.id === 'opus';
       const needsLame = format.id === 'mp3';
 
@@ -507,62 +571,96 @@
         year: metaYear.value.trim() || ALBUM_META.year,
       };
 
-      const parsedSeed = Number.parseInt(metaSeed.value, 10);
-      const seed = Number.isFinite(parsedSeed) && parsedSeed >= 0 ? (parsedSeed >>> 0) : randomSeed();
+      const seed = parseSeedInput(metaSeed.value);
       metaSeed.value = String(seed);
 
+      const abort = new AbortController();
+      activeAbort = abort;
+      const { signal } = abort;
+
       generateBtn.disabled = true;
+      cancelBtn.hidden = false;
       progressWrap.classList.add('visible');
-      logEl.textContent = '';
+      resetLog();
       appendLog(`Using variation seed: ${seed}`);
       setProgress(2, 'Initializing…');
 
+      let pendingSynth = null;
       try {
-        const [{ zip }, ffmpeg, Mp3Encoder] = await Promise.all([
+        const [{ Zip, ZipPassThrough }, ffmpeg] = await Promise.all([
           import('https://esm.sh/fflate@0.8.2'),
           needsFfmpeg ? getFFmpeg() : Promise.resolve(null),
-          needsLame ? getMp3Encoder() : Promise.resolve(null),
         ]);
+        if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+        if (needsLame) appendLog('Using off-thread lamejs worker (CBR 256 kbps)…');
 
-        const sanitizePathPart = (s, fallback) => {
-          const clean = String(s || '')
-            .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
-            .replace(/^\.+|\.+$/g, '')
-            .trim();
-          return clean || fallback;
-        };
-        const zipFiles = {};
         const artistDir = sanitizePathPart(albumMeta.artist, ALBUM_META.artist);
         const albumDirName = `${sanitizePathPart(albumMeta.album, ALBUM_META.album)} (${sanitizePathPart(albumMeta.year, ALBUM_META.year)})`;
         const folderPath = `${artistDir}/${albumDirName}`;
-        zipFiles[`${folderPath}/cover.jpg`] = coverJpegBytes;
+
+        const zipChunks = [];
+        let zipStream;
+        const zipDone = new Promise((resolve, reject) => {
+          zipStream = new Zip((err, data, final) => {
+            if (err) reject(err);
+            else {
+              if (data && data.length) zipChunks.push(data);
+              if (final) resolve();
+            }
+          });
+        });
+        const addZipEntry = (entryName, bytes) => {
+          const entry = new ZipPassThrough(entryName);
+          zipStream.add(entry);
+          entry.push(bytes, true);
+        };
+        addZipEntry(`${folderPath}/cover.jpg`, coverJpegBytes);
 
         if (ffmpeg) {
           await ffmpeg.writeFile('cover.jpg', coverJpegBytes.slice());
         }
 
         const totalSteps = TRACKS.length;
-        let completed = 0;
+        const synth = getSynthClient();
+        pendingSynth = synth.run({ type: 'track', index: 0, seed }, [], signal);
+        pendingSynth.catch(() => {});
 
         try {
-          for (let idx = 0; idx < TRACKS.length; idx++) {
+          for (let idx = 0; idx < totalSteps; idx++) {
+            if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
             const tr = TRACKS[idx];
             const numStr = String(tr.num).padStart(2, '0');
-            setProgress((completed / totalSteps) * 95 + 3, `Synthesizing ${tr.title}…`);
+            setProgress(((idx + 0.1) / totalSteps) * 94 + 3, `Synthesizing ${tr.title}…`);
 
-            const { buffer, durationSec } = await runWorkerTask({ type: 'track', index: idx, seed });
-            const pcmFloat32 = new Float32Array(buffer);
-            const pcmBytes = new Uint8Array(buffer);
+            const { buffer, durationSec } = await pendingSynth;
+            pendingSynth = null;
+            if (idx + 1 < totalSteps) {
+              pendingSynth = synth.run({ type: 'track', index: idx + 1, seed }, [], signal);
+              pendingSynth.catch(() => {});
+            }
+
             const durStr = formatDuration(durationSec);
-
             const fileName = `${tr.disc}-${numStr} - ${tr.title}.${format.ext}`;
-            setProgress((completed / totalSteps) * 95 + 3, `Encoding ${fileName}…`);
+            setProgress(((idx + 0.55) / totalSteps) * 94 + 3, `Encoding ${fileName}…`);
 
             let encoded;
             if (format.ext === 'wav') {
-              encoded = encodeWav(pcmFloat32, format.bitDepth, format.sampleRate);
-            } else if (format.id === 'mp3') {
-              encoded = encodeMp3WithLame(pcmFloat32, tr, albumMeta, coverJpegBytes, Mp3Encoder);
+              encoded = encodeWav(new Float32Array(buffer), format.bitDepth, format.sampleRate, {
+                title: tr.title,
+                artist: albumMeta.artist,
+                album: albumMeta.album,
+                year: albumMeta.year,
+                genre: tr.genre,
+                trackNum: tr.num,
+              });
+            } else if (needsLame) {
+              const coverCopy = coverJpegBytes.slice().buffer;
+              const res = await getMp3Client().run(
+                { type: 'encodeMp3', buffer, track: tr, albumMeta, coverBuffer: coverCopy },
+                [buffer, coverCopy],
+                signal
+              );
+              encoded = new Uint8Array(res.buffer);
             } else {
               const outName = `out.${format.ext}`;
               // libopus in prebuilt @ffmpeg/core WASM crashes with memory access out of bounds;
@@ -575,55 +673,61 @@
                 coverInputPath: 'cover.jpg',
                 outputPath: outName,
                 albumMeta,
+                loudnorm: false,
               });
               try {
-                await ffmpeg.writeFile('input.f32', pcmBytes);
+                await ffmpeg.writeFile('input.f32', new Uint8Array(buffer));
                 const exitCode = await ffmpeg.exec(args);
                 if (exitCode !== 0) {
                   throw new Error(`ffmpeg failed on ${fileName} (exit code ${exitCode})`);
                 }
                 encoded = await ffmpeg.readFile(outName);
               } finally {
-                await ffmpeg.deleteFile(outName).catch(() => {});
-                await ffmpeg.deleteFile('input.f32').catch(() => {});
+                if (ffmpegInstance === ffmpeg) {
+                  await ffmpeg.deleteFile(outName).catch(() => {});
+                  await ffmpeg.deleteFile('input.f32').catch(() => {});
+                }
               }
             }
 
-            zipFiles[`${folderPath}/${fileName}`] = encoded;
-            completed++;
-            appendLog(`[${completed}/${totalSteps}] ${fileName} (${durStr} | ${tr.genre})`);
+            addZipEntry(`${folderPath}/${fileName}`, encoded);
+            encoded = null;
+            appendLog(`[${idx + 1}/${totalSteps}] ${fileName} (${durStr} | ${tr.genre})`);
           }
         } finally {
-          if (ffmpeg) {
+          if (ffmpeg && ffmpegInstance === ffmpeg) {
             await ffmpeg.deleteFile('cover.jpg').catch(() => {});
           }
         }
 
-        setProgress(98, 'Building .zip archive…');
-        const zipBytes = await new Promise((resolve, reject) => {
-          zip(zipFiles, { level: 0 }, (err, data) => {
-            if (err) reject(err);
-            else resolve(data);
-          });
-        });
-        const zipBlob = new Blob([zipBytes], { type: 'application/zip' });
+        setProgress(98, 'Finalizing .zip archive…');
+        zipStream.end();
+        await zipDone;
+        const zipBlob = new Blob(zipChunks, { type: 'application/zip' });
         const zipName = `test-music-album-${format.id}.zip`;
         const url = URL.createObjectURL(zipBlob);
         const a = document.createElement('a');
         a.href = url;
         a.download = zipName;
         a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
 
         setProgress(100, `Done! Downloaded ${zipName}`);
         appendLog(`\nComplete! Downloaded ${zipName}.`);
       } catch (err) {
-        console.error(err);
-        const msg = err?.message || String(err);
-        appendLog(`\nError: ${msg}`);
-        statusText.textContent = `Error: ${msg}`;
+        if (err?.name === 'AbortError') {
+          appendLog('\nCancelled.');
+          statusText.textContent = 'Cancelled.';
+        } else {
+          console.error(err);
+          const msg = err?.message || String(err);
+          appendLog(`\nError: ${msg}`);
+          statusText.textContent = `Error: ${msg}`;
+        }
       } finally {
-        generateBtn.disabled = false;
+        activeAbort = null;
+        cancelBtn.hidden = true;
+        generateBtn.disabled = !coverJpegBytes;
       }
     });
   </script>

@@ -77,12 +77,6 @@ export const TRACKS = [
   { disc: 2, num: 5, title: 'Folk Track',      genre: 'Folk',              style: 'folk',      bpm: 108, bars: [4, 8, 12, 4, 8, 4],   root: 48, scale: 'major' },
 ];
 
-const SCALES = {
-  major:    [0, 2, 4, 5, 7, 9, 11],
-  minor:    [0, 2, 3, 5, 7, 8, 10],
-  phrygian: [0, 1, 3, 5, 7, 8, 10],
-};
-
 // ============================================================================
 // UTILITY & MATH HELPERS
 // ============================================================================
@@ -100,14 +94,6 @@ function mulberry32(seed) {
 const midiToFreq = (m) => 440 * Math.pow(2, (m - 69) / 12);
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
-function scaleNote(root, scaleName, deg, octOffset = 0) {
-  const sc = SCALES[scaleName] || SCALES.minor;
-  const len = sc.length;
-  const norm = ((deg % len) + len) % len;
-  const extraOct = Math.floor(deg / len);
-  return root + sc[norm] + (extraOct + octOffset) * 12;
-}
-
 function buildChord(root, scaleName, deg, voicing = 'triad', octOffset = 0) {
   const offsets =
     voicing === '7th'   ? [0, 2, 4, 6] :
@@ -115,7 +101,7 @@ function buildChord(root, scaleName, deg, voicing = 'triad', octOffset = 0) {
     voicing === 'power' ? [0, 4, 7] :
     voicing === 'sus2'  ? [0, 1, 4] :
                           [0, 2, 4];
-  return offsets.map((o) => scaleNote(root, scaleName, deg + o, octOffset));
+  return offsets.map((o) => extScaleNote(root, scaleName, deg + o, octOffset));
 }
 
 function panGains(pan) {
@@ -131,7 +117,7 @@ export function formatDuration(durationSec) {
   return `${mins}:${secs}`;
 }
 
-export function buildFfmpegTrackArgs(track, format, { inputPath, coverInputPath, outputPath, albumMeta = ALBUM_META }) {
+export function buildFfmpegTrackArgs(track, format, { inputPath, coverInputPath, outputPath, albumMeta = ALBUM_META, loudnorm = false }) {
   const args = [
     '-y',
     '-hide_banner',
@@ -148,8 +134,14 @@ export function buildFfmpegTrackArgs(track, format, { inputPath, coverInputPath,
     args.push('-map', '0:a:0');
   }
 
+  const filters = [];
+  if (loudnorm) filters.push('loudnorm=I=-14:TP=-1.0:LRA=11');
+  if (format.sampleRate !== SR) filters.push(`aresample=${format.sampleRate}`);
+  if (filters.length > 0) {
+    args.push('-af', filters.join(','));
+  }
+
   args.push(
-    '-af', `loudnorm=I=-14:TP=-1.0:LRA=11,aresample=${format.sampleRate}`,
     '-ar', String(format.sampleRate),
     '-ac', '2',
     ...format.codecArgs,
@@ -191,15 +183,57 @@ export function buildFfmpegTrackArgs(track, format, { inputPath, coverInputPath,
   return args;
 }
 
+function buildRiffInfoChunk(metadata) {
+  if (!metadata) return null;
+  const enc = new TextEncoder();
+  const entries = [
+    ['INAM', metadata.title],
+    ['IART', metadata.artist],
+    ['IPRD', metadata.album],
+    ['ICRD', metadata.year],
+    ['IGNR', metadata.genre],
+    ['ITRK', metadata.trackNum != null ? String(metadata.trackNum) : null],
+  ];
+  const subchunks = [];
+  let payloadLen = 4; // 'INFO'
+  for (const [id, val] of entries) {
+    if (val === undefined || val === null || String(val) === '') continue;
+    const raw = enc.encode(String(val));
+    const strLen = raw.length + 1; // null-terminated
+    const pad = strLen & 1;
+    subchunks.push({ id, raw, strLen, pad });
+    payloadLen += 8 + strLen + pad;
+  }
+  if (subchunks.length === 0) return null;
+  const chunk = new Uint8Array(8 + payloadLen);
+  const view = new DataView(chunk.buffer);
+  const put4 = (off, s) => {
+    for (let i = 0; i < 4; i++) chunk[off + i] = s.charCodeAt(i);
+  };
+  put4(0, 'LIST');
+  view.setUint32(4, payloadLen, true);
+  put4(8, 'INFO');
+  let off = 12;
+  for (const sc of subchunks) {
+    put4(off, sc.id);
+    view.setUint32(off + 4, sc.strLen, true);
+    chunk.set(sc.raw, off + 8);
+    off += 8 + sc.strLen + sc.pad;
+  }
+  return chunk;
+}
+
 /**
- * Pure-JS RIFF/WAVE encoder (16-bit or 24-bit signed little-endian PCM).
+ * Pure-JS RIFF/WAVE encoder (16-bit or 24-bit signed little-endian PCM, optional RIFF INFO tags).
  */
-export function encodeWav(interleavedFloat32, bitDepth = 16, sampleRate = SR) {
+export function encodeWav(interleavedFloat32, bitDepth = 16, sampleRate = SR, metadata = null) {
   const channels = 2;
   const bytesPerSample = bitDepth === 24 ? 3 : 2;
   const numSamples = interleavedFloat32.length;
   const dataSize = numSamples * bytesPerSample;
-  const out = new Uint8Array(44 + dataSize);
+  const infoChunk = buildRiffInfoChunk(metadata);
+  const extraSize = infoChunk ? infoChunk.length : 0;
+  const out = new Uint8Array(44 + dataSize + extraSize);
   const view = new DataView(out.buffer);
 
   const writeStr = (off, str) => {
@@ -207,7 +241,7 @@ export function encodeWav(interleavedFloat32, bitDepth = 16, sampleRate = SR) {
   };
 
   writeStr(0, 'RIFF');
-  view.setUint32(4, 36 + dataSize, true);
+  view.setUint32(4, 36 + dataSize + extraSize, true);
   writeStr(8, 'WAVE');
   writeStr(12, 'fmt ');
   view.setUint32(16, 16, true);
@@ -238,6 +272,7 @@ export function encodeWav(interleavedFloat32, bitDepth = 16, sampleRate = SR) {
       off += 2;
     }
   }
+  if (infoChunk) out.set(infoChunk, 44 + dataSize);
   return out;
 }
 
@@ -424,23 +459,43 @@ export function renderCoverPixels(channels = 3) {
   const R_LABEL = 132;
   const R_RING = 334;
 
+  const inv500Sq = 1 / (500 * 500);
+  const inv820Sq = 1 / (820 * 820);
+  const inv1100 = 1 / 1100;
+  const inv24Sq = 1 / (24 * 24);
+  const inv2_5Sq = 1 / (2.5 * 2.5);
+  const inv7_5Sq = 1 / (7.5 * 7.5);
+  const inv22Sq = 1 / (22.0 * 22.0);
+  const inv1_6Sq = 1 / (1.6 * 1.6);
+  const inv1_4Sq = 1 / (1.4 * 1.4);
+
   for (let y = 0; y < H; y++) {
+    const dy = y - 512;
+    const dy2 = dy * dy;
+    const ky = y - 200;
+    const ky2 = ky * ky;
+    const sdy = dy - 8;
+    const sdy2 = sdy * sdy;
+    const inTextY = y >= textOriginY - 26 && y <= textOriginY + scale + 40;
     for (let x = 0; x < W; x++) {
-      const dx = x - 512, dy = y - 512;
-      const dist = Math.hypot(dx, dy);
+      const dx = x - 512;
+      const distSq = dx * dx + dy2;
+      const dist = Math.sqrt(distSq);
 
       // Deep burnt-orange backdrop with warm key light and corner vignette for crisp ring contrast
-      const keyLight = clamp(1 - Math.hypot(x - 240, y - 200) / 1100, 0, 1);
-      const centerGlow = Math.exp(-Math.pow(dist / 500, 2));
-      const vignette = clamp(1 - Math.pow(dist / 820, 2) * 0.38, 0.54, 1);
+      const kx = x - 240;
+      const keyLight = clamp(1 - Math.sqrt(kx * kx + ky2) * inv1100, 0, 1);
+      const centerGlow = Math.exp(-distSq * inv500Sq);
+      const vignette = clamp(1 - distSq * inv820Sq * 0.38, 0.54, 1);
       let r = (168 + 32 * keyLight + 24 * centerGlow) * vignette;
       let g = (54 + 28 * keyLight + 18 * centerGlow) * vignette;
       let b = (6 + 10 * keyLight + 6 * centerGlow) * vignette;
 
       // Grounding drop shadow behind vinyl record (offset slightly downward)
-      const sDist = Math.hypot(dx, dy - 8);
+      const sDist = Math.sqrt(dx * dx + sdy2);
       if (sDist > R_VINYL - 10 && sDist < R_VINYL + 64) {
-        const sh = Math.exp(-Math.pow((sDist - R_VINYL) / 24, 2)) * 0.56;
+        const sd = sDist - R_VINYL;
+        const sh = Math.exp(-sd * sd * inv24Sq) * 0.56;
         r *= 1 - sh * 0.85;
         g *= 1 - sh * 0.95;
         b *= 1 - sh;
@@ -448,7 +503,7 @@ export function renderCoverPixels(channels = 3) {
 
       // Vinyl record body
       if (dist <= R_VINYL + 2) {
-        const edgeA = clamp((R_VINYL + 2 - dist) / 2.0, 0, 1);
+        const edgeA = clamp((R_VINYL + 2 - dist) * 0.5, 0, 1);
         let vr = 16, vg = 12, vb = 11;
 
         // Moire-free broad track bands + anisotropic diagonal warm vinyl sheen
@@ -467,18 +522,20 @@ export function renderCoverPixels(channels = 3) {
 
         // Inner label & spindle detail
         if (dist <= R_LABEL) {
-          const labelA = clamp((R_LABEL - dist) / 2.0, 0, 1);
+          const labelA = clamp((R_LABEL - dist) * 0.5, 0, 1);
           let lr = 22 + 8 * keyLight;
           let lg = 16 + 6 * keyLight;
           let lb = 15 + 5 * keyLight;
-          const labelRing = Math.exp(-Math.pow((dist - (R_LABEL - 4)) / 1.6, 2)) * 0.65;
+          const ld = dist - (R_LABEL - 4);
+          const labelRing = Math.exp(-ld * ld * inv1_6Sq) * 0.65;
           lr += 70 * labelRing;
           lg += 44 * labelRing;
           lb += 20 * labelRing;
 
           if (dist < 20) {
             const holeA = clamp((18 - dist) / 1.5, 0, 1);
-            const holeRim = Math.exp(-Math.pow((dist - 18) / 1.4, 2)) * 0.65;
+            const hd = dist - 18;
+            const holeRim = Math.exp(-hd * hd * inv1_4Sq) * 0.65;
             lr = lr * (1 - holeA) + 10 * holeA + 60 * holeRim;
             lg = lg * (1 - holeA) + 7 * holeA + 42 * holeRim;
             lb = lb * (1 - holeA) + 6 * holeA + 26 * holeRim;
@@ -495,17 +552,20 @@ export function renderCoverPixels(channels = 3) {
       }
 
       // High-contrast warm champagne-gold neon ring on the outer edge of the vinyl
-      const ringCore = Math.exp(-Math.pow((dist - R_RING) / 2.5, 2));
-      const ringMid  = Math.exp(-Math.pow((dist - R_RING) / 7.5, 2)) * 0.50;
-      const ringHalo = Math.exp(-Math.pow((dist - R_RING) / 22.0, 2)) * 0.22;
-      const ringMix = clamp(ringCore + ringMid + ringHalo, 0, 1);
-      r = r * (1 - ringMix) + 255 * ringMix;
-      g = g * (1 - ringMix) + (210 + 38 * ringCore) * ringMix;
-      b = b * (1 - ringMix) + (115 + 105 * ringCore) * ringMix;
+      const ringDelta = dist - R_RING;
+      if (ringDelta > -80 && ringDelta < 80) {
+        const rd2 = ringDelta * ringDelta;
+        const ringCore = Math.exp(-rd2 * inv2_5Sq);
+        const ringMid  = Math.exp(-rd2 * inv7_5Sq) * 0.50;
+        const ringHalo = Math.exp(-rd2 * inv22Sq) * 0.22;
+        const ringMix = clamp(ringCore + ringMid + ringHalo, 0, 1);
+        r = r * (1 - ringMix) + 255 * ringMix;
+        g = g * (1 - ringMix) + (210 + 38 * ringCore) * ringMix;
+        b = b * (1 - ringMix) + (115 + 105 * ringCore) * ringMix;
+      }
 
       // Bold "ALBUM ART" SDF text with soft drop shadow
-      if (x >= textOriginX - 36 && x <= textOriginX + textW + 36 &&
-          y >= textOriginY - 26 && y <= textOriginY + scale + 40) {
+      if (inTextY && x >= textOriginX - 36 && x <= textOriginX + textW + 36) {
         const lx = (x - textOriginX) / scale;
         const ly = (y - textOriginY) / scale;
         const slx = lx;
@@ -644,14 +704,27 @@ function polyBlep(t, dt) {
   return 0;
 }
 
-const _biquadCache = new Map();
+const _biquadMaps = {
+  lowpass: new Map(),
+  highpass: new Map(),
+  bandpass: new Map(),
+  peaking: new Map(),
+  highshelf: new Map(),
+  lowshelf: new Map(),
+};
 
 function biquadCoeffs(type, fc, q = 0.707, gainDb = 0) {
   const f = clamp(fc, 20, SR * 0.44);
   const Q = clamp(q, 0.25, 16);
-  const cacheKey = `${type}|${Math.round(f * 10)}|${Math.round(Q * 1000)}|${Math.round(gainDb * 100)}`;
-  const cached = _biquadCache.get(cacheKey);
-  if (cached) return cached;
+  const cache = _biquadMaps[type];
+  const f10 = Math.round(f * 10);
+  const q100 = Math.round(Q * 100);
+  const g10 = Math.round((clamp(gainDb, -40, 40) + 40) * 10);
+  const cacheKey = (f10 * 2048 + q100) * 1024 + g10;
+  if (cache) {
+    const cached = cache.get(cacheKey);
+    if (cached) return cached;
+  }
   const w0 = (2 * Math.PI * f) / SR;
   const cosw = Math.cos(w0);
   const sinw = Math.sin(w0);
@@ -715,40 +788,42 @@ function biquadCoeffs(type, fc, q = 0.707, gainDb = 0) {
     a1: a1 * invA0,
     a2: a2 * invA0,
   };
-  if (_biquadCache.size < 256) _biquadCache.set(cacheKey, res);
+  if (cache && cache.size < 256) cache.set(cacheKey, res);
   return res;
 }
 
-function createBiquad(type, fc, q = 0.707, gainDb = 0) {
+function newBiquad(type, fc, q = 0.707, gainDb = 0) {
   const c = biquadCoeffs(type, fc, q, gainDb);
-  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
-  return (x) => {
-    const y = c.b0 * x + c.b1 * x1 + c.b2 * x2 - c.a1 * y1 - c.a2 * y2;
-    x2 = x1; x1 = x;
-    y2 = y1; y1 = y;
-    return y;
-  };
+  return { b0: c.b0, b1: c.b1, b2: c.b2, a1: c.a1, a2: c.a2, x1: 0, x2: 0, y1: 0, y2: 0 };
 }
 
-function createTrackBuffers(totalSamples) {
+function stepBiquad(s, x) {
+  const y = s.b0 * x + s.b1 * s.x1 + s.b2 * s.x2 - s.a1 * s.y1 - s.a2 * s.y2;
+  s.x2 = s.x1; s.x1 = x;
+  s.y2 = s.y1; s.y1 = y;
+  return y;
+}
+
+function createTrackBuffers(totalSamples, buses = {}) {
+  const { gtr = false, ac = false, str = false, sc = false, del = true } = buses;
   return {
     len: totalSamples,
     L: new Float32Array(totalSamples),
     R: new Float32Array(totalSamples),
-    gtrL: new Float32Array(totalSamples),
-    gtrR: new Float32Array(totalSamples),
-    gtrLeadL: new Float32Array(totalSamples),
-    gtrLeadR: new Float32Array(totalSamples),
-    acL: new Float32Array(totalSamples),
-    acR: new Float32Array(totalSamples),
-    strL: new Float32Array(totalSamples),
-    strR: new Float32Array(totalSamples),
-    scL: new Float32Array(totalSamples),
-    scR: new Float32Array(totalSamples),
+    gtrL: gtr ? new Float32Array(totalSamples) : null,
+    gtrR: gtr ? new Float32Array(totalSamples) : null,
+    gtrLeadL: gtr ? new Float32Array(totalSamples) : null,
+    gtrLeadR: gtr ? new Float32Array(totalSamples) : null,
+    acL: ac ? new Float32Array(totalSamples) : null,
+    acR: ac ? new Float32Array(totalSamples) : null,
+    strL: str ? new Float32Array(totalSamples) : null,
+    strR: str ? new Float32Array(totalSamples) : null,
+    scL: sc ? new Float32Array(totalSamples) : null,
+    scR: sc ? new Float32Array(totalSamples) : null,
     revL: new Float32Array(totalSamples),
     revR: new Float32Array(totalSamples),
-    delL: new Float32Array(totalSamples),
-    delR: new Float32Array(totalSamples),
+    delL: del ? new Float32Array(totalSamples) : null,
+    delR: del ? new Float32Array(totalSamples) : null,
     kickSamples: [],
   };
 }
@@ -795,8 +870,8 @@ function addKick(bufs, start, amp, style = 'acoustic', triggerSidechain = false,
     style === 'jazz' ? 0.12 :
     style === 'bodhran' ? 0.14 : 0.30;
   const beaterFc = style === 'metal' ? 3600 : style === 'edm' ? 2400 : style === 'jazz' || style === 'bodhran' ? 950 : 2100;
-  const beaterBp = createBiquad('bandpass', beaterFc, 1.35);
-  const boxCut = (style === 'acoustic' || style === 'metal') ? createBiquad('peaking', 310, 1.4, -4.5) : null;
+  const beaterBp = newBiquad('bandpass', beaterFc, 1.35);
+  const boxCut = (style === 'acoustic' || style === 'metal') ? newBiquad('peaking', 310, 1.4, -4.5) : null;
 
   const relSamples = Math.min(Math.floor(0.014 * SR), Math.floor(n * 0.25));
   let phase = 0;
@@ -811,10 +886,10 @@ function addKick(bufs, start, amp, style = 'acoustic', triggerSidechain = false,
     if (i < 600) {
       const nz = rand ? (rand() * 2 - 1) : ((i & 1) ? 0.6 : -0.6);
       const skinPulse = Math.exp(-t * 280);
-      beater = beaterBp(nz * skinPulse + Math.sin(2 * Math.PI * 195 * t) * skinPulse * 0.45) * beaterAmp;
+      beater = stepBiquad(beaterBp, nz * skinPulse + Math.sin(2 * Math.PI * 195 * t) * skinPulse * 0.45) * beaterAmp;
     }
     let s = (body + beater) * atk * rel * amp;
-    if (boxCut) s = boxCut(s);
+    if (boxCut) s = stepBiquad(boxCut, s);
     if (style === 'house909' || style === 'edm' || style === 'metal') {
       s = Math.tanh(s * 1.18) * 0.90;
     }
@@ -861,7 +936,7 @@ function addSnare(bufs, start, amp, rand, style = 'acoustic', revSend = 0.22, pa
     const fBase = style === 'bongo' ? 355 : style === 'congaSlap' ? 275 : 196;
     const fDrop = style === 'bongo' ? 145 : style === 'congaSlap' ? 210 : 98;
     const dec = style === 'congaSlap' ? 26 : style === 'bongo' ? 18 : 11.5;
-    const bpSlap = createBiquad('bandpass', 1450, 1.4);
+    const bpSlap = newBiquad('bandpass', 1450, 1.4);
     let ph1 = 0;
     for (let i = 0; i < n; i++) {
       const t = i / SR;
@@ -870,7 +945,7 @@ function addSnare(bufs, start, amp, rand, style = 'acoustic', revSend = 0.22, pa
       const f = fBase + fDrop * Math.exp(-t * 54);
       ph1 += (2 * Math.PI * f) / SR;
       const nz = rand() * 2 - 1;
-      const slapNz = bpSlap(nz);
+      const slapNz = stepBiquad(bpSlap, nz);
       const slap = style === 'congaSlap' ? slapNz * Math.exp(-t * 72) * 0.85 : slapNz * Math.exp(-t * 115) * 0.25;
       const skin = (Math.sin(ph1) * 0.82 + Math.sin(ph1 * 1.59) * 0.24 * Math.exp(-t * 25)) * Math.exp(-t * dec);
       const s = Math.tanh((skin + slap) * 1.2) * atk * rel * amp;
@@ -883,9 +958,9 @@ function addSnare(bufs, start, amp, rand, style = 'acoustic', revSend = 0.22, pa
   }
 
   if (style === 'clap') {
-    const bpL = createBiquad('bandpass', 1380, 1.25);
-    const bpR = createBiquad('bandpass', 1520, 1.25);
-    const hpC = createBiquad('highpass', 580, 0.707);
+    const bpL = newBiquad('bandpass', 1380, 1.25);
+    const bpR = newBiquad('bandpass', 1520, 1.25);
+    const hpC = newBiquad('highpass', 580, 0.707);
     for (let i = 0; i < n; i++) {
       const t = i / SR;
       const atk = Math.min(1, t / 0.0008);
@@ -897,8 +972,8 @@ function addSnare(bufs, start, amp, rand, style = 'acoustic', revSend = 0.22, pa
       const b3 = t > 0.020 ? Math.exp(-(t - 0.020) * 145) : 0;
       const tail = t > 0.028 ? Math.exp(-(t - 0.028) * 21) * 0.68 : 0;
       const env = (b1 + b2 + b3 + tail) * 0.72 * atk * rel * amp;
-      const sL = hpC(bpL(nL)) * env * (gL * 0.85 + gR * 0.15);
-      const sR = hpC(bpR(nR)) * env * (gR * 0.85 + gL * 0.15);
+      const sL = stepBiquad(hpC, stepBiquad(bpL, nL)) * env * (gL * 0.85 + gR * 0.15);
+      const sR = stepBiquad(hpC, stepBiquad(bpR, nR)) * env * (gR * 0.85 + gL * 0.15);
       bufs.L[s0 + i] += sL;
       bufs.R[s0 + i] += sR;
       bufs.revL[s0 + i] += sL * revSend;
@@ -908,8 +983,8 @@ function addSnare(bufs, start, amp, rand, style = 'acoustic', revSend = 0.22, pa
   }
 
   const toneF = style === 'rim' ? 430 : style === 'metal' ? 208 : style === 'country' ? 185 : 192;
-  const wireBp = createBiquad('bandpass', style === 'brush' ? 3200 : style === 'metal' ? 3900 : 3400, 0.85);
-  const wireAir = createBiquad('highpass', 5200, 0.707);
+  const wireBp = newBiquad('bandpass', style === 'brush' ? 3200 : style === 'metal' ? 3900 : 3400, 0.85);
+  const wireAir = newBiquad('highpass', 5200, 0.707);
   let ph1 = 0;
 
   for (let i = 0; i < n; i++) {
@@ -920,17 +995,17 @@ function addSnare(bufs, start, amp, rand, style = 'acoustic', revSend = 0.22, pa
     let s = 0;
 
     if (style === 'snap') {
-      const nPop = wireBp(noise) * Math.exp(-t * 170) * 0.65;
+      const nPop = stepBiquad(wireBp, noise) * Math.exp(-t * 170) * 0.65;
       const fSnap = 1750 + 550 * Math.exp(-t * 210);
       const wood = (Math.sin(2 * Math.PI * fSnap * t) * 0.45 + Math.sin(2 * Math.PI * 890 * t) * 0.25) * Math.exp(-t * 95);
       s = (wood + nPop) * atk * rel * amp;
     } else if (style === 'rim') {
       ph1 += (2 * Math.PI * (toneF + 140 * Math.exp(-t * 190))) / SR;
       const stick = (Math.sin(ph1) * 0.52 + Math.sin(ph1 * 2.12) * 0.34 + Math.sin(ph1 * 3.85) * 0.18 * Math.exp(-t * 90));
-      s = (stick + wireBp(noise) * 0.28) * Math.exp(-t * 62) * atk * rel * amp;
+      s = (stick + stepBiquad(wireBp, noise) * 0.28) * Math.exp(-t * 62) * atk * rel * amp;
     } else if (style === 'brush') {
       const stir = Math.sin(Math.min(1, t / 0.022) * Math.PI * 0.5) * Math.exp(-t * 26);
-      s = (wireBp(noise) * 0.72 + wireAir(noise) * 0.28) * stir * 0.58 * rel * amp;
+      s = (stepBiquad(wireBp, noise) * 0.72 + stepBiquad(wireAir, noise) * 0.28) * stir * 0.58 * rel * amp;
     } else {
       ph1 += (2 * Math.PI * (toneF + 105 * Math.exp(-t * 58))) / SR;
       const m1 = Math.sin(ph1) * 0.54;
@@ -940,7 +1015,7 @@ function addSnare(bufs, start, amp, rand, style = 'acoustic', revSend = 0.22, pa
       const wireAttack = Math.min(1, t / 0.0018);
       const wireDecay = style === 'metal' ? 16 : style === 'country' ? 21 : 17;
       const crack = style === 'metal' ? Math.exp(-t * 115) * 0.35 : 0;
-      const wires = (wireBp(noise) * 0.78 + wireAir(noise) * 0.32) * wireAttack * (Math.exp(-t * wireDecay) + crack) * (style === 'metal' ? 1.05 : 0.85);
+      const wires = (stepBiquad(wireBp, noise) * 0.78 + stepBiquad(wireAir, noise) * 0.32) * wireAttack * (Math.exp(-t * wireDecay) + crack) * (style === 'metal' ? 1.05 : 0.85);
       s = Math.tanh((body + wires) * 1.24) * atk * rel * amp;
     }
 
@@ -950,6 +1025,11 @@ function addSnare(bufs, start, amp, rand, style = 'acoustic', revSend = 0.22, pa
     bufs.revR[s0 + i] += s * gR * revSend;
   }
 }
+
+const _cymRe = new Float64Array(8);
+const _cymIm = new Float64Array(8);
+const _cymWc = new Float64Array(8);
+const _cymWs = new Float64Array(8);
 
 function addCymbal(bufs, start, amp, style = 'hatClosed', rand, pan = 0.15, revSend = 0.16, maxDurSec = null) {
   const s0 = Math.floor(start);
@@ -967,7 +1047,7 @@ function addCymbal(bufs, start, amp, style = 'hatClosed', rand, pan = 0.15, revS
   const [gL, gR] = panGains(pan);
 
   if (style === 'cowbell') {
-    const bp = createBiquad('bandpass', 720, 0.9);
+    const bp = newBiquad('bandpass', 720, 0.9);
     const relCow = Math.min(Math.floor(0.012 * SR), Math.floor(n * 0.25));
     for (let i = 0; i < n; i++) {
       const t = i / SR;
@@ -976,7 +1056,7 @@ function addCymbal(bufs, start, amp, style = 'hatClosed', rand, pan = 0.15, revS
       const click = (rand() * 2 - 1) * Math.exp(-t * 220) * 0.25;
       const m1 = Math.sin(2 * Math.PI * 545 * t);
       const m2 = Math.sin(2 * Math.PI * 816 * t);
-      const s = Math.tanh(bp(m1 * 0.55 + m2 * 0.50 + click) * 1.55) * Math.exp(-t * 24) * atk * rel * amp;
+      const s = Math.tanh(stepBiquad(bp, m1 * 0.55 + m2 * 0.50 + click) * 1.55) * Math.exp(-t * 24) * atk * rel * amp;
       bufs.L[s0 + i] += s * gL;
       bufs.R[s0 + i] += s * gR;
       bufs.revL[s0 + i] += s * gL * revSend;
@@ -1000,28 +1080,40 @@ function addCymbal(bufs, start, amp, style = 'hatClosed', rand, pan = 0.15, revS
     style === 'tambourine' ? [4200, 5850, 7900, 9800] :
                              [3650, 4920, 6480, 8390, 9650];
 
-  const hp = createBiquad('highpass', style === 'crash' ? 1950 : style === 'jazzRide' ? 1750 : style === 'tambourine' ? 3800 : style === 'shaker' ? 3600 : 5000, 0.707);
-  const lp = createBiquad('lowpass', style === 'jazzRide' ? 9200 : style === 'shaker' ? 8400 : 12200, 0.707);
+  const hp = newBiquad('highpass', style === 'crash' ? 1950 : style === 'jazzRide' ? 1750 : style === 'tambourine' ? 3800 : style === 'shaker' ? 3600 : 5000, 0.707);
+  const lp = newBiquad('lowpass', style === 'jazzRide' ? 9200 : style === 'shaker' ? 8400 : 12200, 0.707);
   const fLen = freqs.length;
-  const phs = new Float64Array(fLen);
-  const incs = new Float64Array(fLen);
   for (let k = 0; k < fLen; k++) {
-    phs[k] = rand();
-    incs[k] = freqs[k] / SR;
+    const a0 = rand() * Math.PI * 2;
+    const w = (2 * Math.PI * freqs[k]) / SR;
+    _cymRe[k] = Math.cos(a0);
+    _cymIm[k] = Math.sin(a0);
+    _cymWc[k] = Math.cos(w);
+    _cymWs[k] = Math.sin(w);
   }
   const relCut = Math.min(Math.floor(SR * 0.015), Math.floor(n * 0.25));
+  const useMetal = style !== 'shaker' && style !== 'hatFoot';
 
   for (let i = 0; i < n; i++) {
     const t = i / SR;
     const atk = Math.min(1, t / 0.0008);
     const nz = rand() * 2 - 1;
     let metal = 0;
-    if (style !== 'shaker' && style !== 'hatFoot') {
+    if (useMetal) {
       for (let k = 0; k < fLen; k++) {
-        let pk = phs[k] + incs[k];
-        if (pk >= 1) pk -= 1;
-        phs[k] = pk;
-        metal += Math.sin(2 * Math.PI * pk) * 0.18;
+        const re = _cymRe[k], im = _cymIm[k];
+        const nRe = re * _cymWc[k] - im * _cymWs[k];
+        const nIm = re * _cymWs[k] + im * _cymWc[k];
+        _cymRe[k] = nRe;
+        _cymIm[k] = nIm;
+        metal += nIm * 0.18;
+      }
+      if ((i & 255) === 255) {
+        for (let k = 0; k < fLen; k++) {
+          const g = (3 - (_cymRe[k] * _cymRe[k] + _cymIm[k] * _cymIm[k])) * 0.5;
+          _cymRe[k] *= g;
+          _cymIm[k] *= g;
+        }
       }
     }
 
@@ -1031,7 +1123,7 @@ function addCymbal(bufs, start, amp, style = 'hatClosed', rand, pan = 0.15, revS
       style === 'jazzRide' ? nz * 0.56 + metal * 0.44 :
       nz * 0.72 + metal * 0.30;
 
-    const filtered = lp(hp(raw));
+    const filtered = stepBiquad(lp, stepBiquad(hp, raw));
     let env = Math.exp(-t * decay) * atk;
     if (style === 'shaker' || style === 'tambourine') {
       env *= Math.sin(Math.min(1, t / 0.010) * Math.PI * 0.5);
@@ -1086,21 +1178,24 @@ function addTom(bufs, start, amp, pitchHz = 115, pan = 0, revSend = 0.24) {
   }
 }
 
-function addRiser(bufs, start, durSec, amp, rand, pan = 0, revSend = 0.28) {
+function addRiser(bufs, start, durSec, amp, rand, revSend = 0.28) {
   const s0 = Math.floor(start);
   const n = Math.min(Math.floor(durSec * SR), bufs.len - s0);
   if (n <= 0 || s0 < 0) return;
 
   let lpL = 0, bpL = 0, lpR = 0, bpR = 0;
+  let svfF = 0.05;
   const relSamples = Math.min(Math.floor(0.035 * SR), Math.floor(n * 0.25));
   for (let i = 0; i < n; i++) {
     const u = i / n;
     const nzL = rand() * 2 - 1;
     const nzR = rand() * 2 - 1;
-    const fc = 300 + 4900 * Math.pow(u, 2.2);
-    const f = clamp(2 * Math.sin((Math.PI * fc) / SR), 0.01, 0.72);
-    bpL += f * (nzL - lpL - 0.68 * bpL); lpL += f * bpL;
-    bpR += f * (nzR - lpR - 0.68 * bpR); lpR += f * bpR;
+    if ((i & 15) === 0) {
+      const fc = 300 + 4900 * Math.pow(u, 2.2);
+      svfF = clamp(2 * Math.sin((Math.PI * fc) / SR), 0.01, 0.72);
+    }
+    bpL += svfF * (nzL - lpL - 0.68 * bpL); lpL += svfF * bpL;
+    bpR += svfF * (nzR - lpR - 0.68 * bpR); lpR += svfF * bpR;
     const atk = Math.min(1, i / (0.04 * SR));
     const rel = i > n - relSamples ? (n - i) / Math.max(1, relSamples) : 1;
     const env = Math.pow(u, 1.8) * atk * rel;
@@ -1127,6 +1222,8 @@ function addBass(bufs, start, durSec, freq, amp, style = 'synthBass', rand = nul
   const outL = triggerDuck ? bufs.scL : bufs.L;
   const outR = triggerDuck ? bufs.scR : bufs.R;
 
+  const relSamples = Math.min(700, Math.floor(n * 0.35));
+  let svfF = 0.1;
   for (let i = 0; i < n; i++) {
     const t = i / SR;
     const glide = glideFromFreq > 0 ? Math.exp(-t * 36) : 0;
@@ -1137,7 +1234,7 @@ function addBass(bufs, start, durSec, freq, amp, style = 'synthBass', rand = nul
     const w = 2 * Math.PI * ph;
 
     const atk = Math.min(1, t / (style === 'upright' ? 0.009 : 0.004));
-    const rel = i > n - 700 ? (n - i) / 700 : 1;
+    const rel = i > n - relSamples ? (n - i) / Math.max(1, relSamples) : 1;
     let sL = 0, sR = 0;
 
     if (style === 'sub') {
@@ -1169,13 +1266,15 @@ function addBass(bufs, start, durSec, freq, amp, style = 'synthBass', rand = nul
       const tri = 4 * Math.abs(ph - 0.5) - 1;
       const isPick = style === 'metalBass' || style === 'picked';
       const pickClick = isPick && rand ? (rand() * 2 - 1) * Math.exp(-t * 140) * 0.38 : 0;
-      const fc = clamp(
-        style === 'metalBass' ? 420 + 2100 * Math.exp(-t * 14) :
-        style === 'picked' ? 360 + 1650 * Math.exp(-t * 12) :
-        220 + 1100 * Math.exp(-t * 10),
-        85, 3800
-      );
-      const svfF = clamp(2 * Math.sin((Math.PI * fc) / SR), 0.008, 0.78);
+      if ((i & 15) === 0) {
+        const fc = clamp(
+          style === 'metalBass' ? 420 + 2100 * Math.exp(-t * 14) :
+          style === 'picked' ? 360 + 1650 * Math.exp(-t * 12) :
+          220 + 1100 * Math.exp(-t * 10),
+          85, 3800
+        );
+        svfF = clamp(2 * Math.sin((Math.PI * fc) / SR), 0.008, 0.78);
+      }
       const raw = saw * (isPick ? 0.54 : 0.38) + Math.sin(w) * 0.45 + tri * 0.16 + pickClick;
       const hp = raw - lp - 0.72 * bp;
       bp += svfF * hp;
@@ -1188,8 +1287,10 @@ function addBass(bufs, start, durSec, freq, amp, style = 'synthBass', rand = nul
       const dtDet = (instF * 1.004) / SR;
       phDet += dtDet; if (phDet >= 1) phDet -= 1;
       const saw = 2 * ph - 1 - polyBlep(ph, dt);
-      const fc = clamp(185 + 1850 * Math.exp(-t * 11), 80, 4200);
-      const svfF = clamp(2 * Math.sin((Math.PI * fc) / SR), 0.008, 0.78);
+      if ((i & 15) === 0) {
+        const fc = clamp(185 + 1850 * Math.exp(-t * 11), 80, 4200);
+        svfF = clamp(2 * Math.sin((Math.PI * fc) / SR), 0.008, 0.78);
+      }
       const raw = saw * 0.62 + Math.sin(w) * 0.52;
       const hp = raw - lp - 0.58 * bp;
       bp += svfF * hp;
@@ -1310,9 +1411,10 @@ function addGuitarNote(bufs, start, durSec, freq, amp, rand, pan = 0, style = 'a
   let idx = 0, nextIdx = N > 1 ? 1 : 0;
   let apPrevIn = 0, apPrevOut = 0, dispPrevIn = 0, dispPrevOut = 0, palmEnv = 1.0;
 
+  const relSamples = Math.min(800, Math.floor(n * 0.35));
   const writeSample = (i, val) => {
     const atk = i < 48 ? i / 48 : 1;
-    const rel = i > n - 800 ? (n - i) / 800 : 1;
+    const rel = i > n - relSamples ? (n - i) / Math.max(1, relSamples) : 1;
     let rawS = val * atk * rel;
     if (isPalm) {
       palmEnv *= palmCut;
@@ -1342,7 +1444,7 @@ function addGuitarNote(bufs, start, durSec, freq, amp, rand, pan = 0, style = 'a
         bufs.revL[s0 + i] += oL * revSend;
         if (rIdx < bufs.len) bufs.revR[rIdx] += oR * revSend;
       }
-      if (delSend > 0) {
+      if (delSend > 0 && bufs.delL) {
         bufs.delL[s0 + i] += oL * delSend;
         if (rIdx < bufs.len) bufs.delR[rIdx] += oR * delSend;
       }
@@ -1370,8 +1472,8 @@ function addGuitarNote(bufs, start, durSec, freq, amp, rand, pan = 0, style = 'a
     if (!hasBend) {
       writeSample(i, cur * palmEnv);
     } else {
-      _ksWork[i] = cur * palmEnv;
-      if (isPalm) palmEnv *= palmCut;
+      // Apply palmEnv only once in writeSample during bent playback
+      _ksWork[i] = cur;
     }
   }
 
@@ -1392,11 +1494,19 @@ function addGuitarNote(bufs, start, durSec, freq, amp, rand, pan = 0, style = 'a
       }
       const vibRamp = vibDepth > 0 && t > 0.19 ? Math.min(1, (t - 0.19) / 0.25) : 0;
       const vib = vibRamp > 0 ? 1 + vibDepth * vibRamp * Math.sin(2 * Math.PI * vibRate * t) : 1;
-      const p0 = rPos | 0;
-      const mu = rPos - p0;
-      const p1 = p0 < limit ? p0 + 1 : limit;
-      const sVal = _ksWork[p0] + mu * (_ksWork[p1] - _ksWork[p0]);
-      writeSample(i, sVal);
+      const p1 = rPos | 0;
+      const mu = rPos - p1;
+      const y0 = _ksWork[p1 > 0 ? p1 - 1 : 0];
+      const y1 = _ksWork[p1 < limit ? p1 : limit];
+      const y2 = _ksWork[p1 + 1 < limit ? p1 + 1 : limit];
+      const y3 = _ksWork[p1 + 2 < limit ? p1 + 2 : limit];
+      // 4-point Hermite cubic interpolation preserves upper steel harmonics during bends
+      const c0 = y1;
+      const c1 = 0.5 * (y2 - y0);
+      const c2 = y0 - 2.5 * y1 + 2 * y2 - 0.5 * y3;
+      const c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+      const sVal = ((c3 * mu + c2) * mu + c1) * mu + c0;
+      writeSample(i, sVal * (isPalm ? palmEnv : 1));
       rPos += bendMul * vib;
       if (rPos >= limit) rPos = limit;
     }
@@ -1430,10 +1540,11 @@ function addPianoNote(bufs, start, durSec, freq, amp, pan = 0, style = 'grand', 
 
   if (style === 'rhodes') {
     const tremPhase0 = rand ? rand() * Math.PI * 2 : 0;
+    const relRh = Math.min(1200, Math.floor(n * 0.35));
     for (let i = 0; i < n; i++) {
       const t = i / SR;
       const atk = Math.min(1, t / 0.0045);
-      const rel = i > n - 1200 ? (n - i) / 1200 : 1;
+      const rel = i > n - relRh ? (n - i) / Math.max(1, relRh) : 1;
       const tine = Math.sin(2 * Math.PI * freq * 7.0 * t) * 0.09 * Math.exp(-t * 36);
       const mod = Math.sin(2 * Math.PI * freq * t) * 0.56 * Math.exp(-t * 8.0);
       const panSweep = 0.20 * Math.sin(2 * Math.PI * 3.8 * t + tremPhase0); // Classic Stereo Suitcase autopan
@@ -1444,7 +1555,7 @@ function addPianoNote(bufs, start, durSec, freq, amp, pan = 0, style = 'grand', 
       bufs.L[s0 + i] += oL;
       bufs.R[s0 + i] += oR;
       if (revSend > 0) { bufs.revL[s0 + i] += oL * revSend; bufs.revR[s0 + i] += oR * revSend; }
-      if (delSend > 0) { bufs.delL[s0 + i] += oL * delSend; bufs.delR[s0 + i] += oR * delSend; }
+      if (delSend > 0 && bufs.delL) { bufs.delL[s0 + i] += oL * delSend; bufs.delR[s0 + i] += oR * delSend; }
     }
     return;
   }
@@ -1515,17 +1626,22 @@ function addPianoNote(bufs, start, durSec, freq, amp, pan = 0, style = 'grand', 
     }
 
     const s = (sum * 0.64 + hammer) * atk * rel * amp;
-    // Slight stereo body reflection (+4ms cross-offset)
     bufs.L[s0 + i] += s * gL;
     bufs.R[s0 + i] += s * gR;
     if (revSend > 0) { bufs.revL[s0 + i] += s * gL * revSend; bufs.revR[s0 + i] += s * gR * revSend; }
-    if (delSend > 0) { bufs.delL[s0 + i] += s * gL * delSend; bufs.delR[s0 + i] += s * gR * delSend; }
+    if (delSend > 0 && bufs.delL) { bufs.delL[s0 + i] += s * gL * delSend; bufs.delR[s0 + i] += s * gR * delSend; }
   }
 }
 
 // ============================================================================
 // ORCHESTRAL STRINGS (Dynamic Bowing Brightness + Stereo Ensemble Spread)
 // ============================================================================
+const _strPh = new Float64Array(8);
+const _strVibR = new Float64Array(8);
+const _strVibP = new Float64Array(8);
+const _strGL = new Float64Array(8);
+const _strGR = new Float64Array(8);
+
 function addStringNote(bufs, start, durSec, freq, amp, pan = 0, rand = null, style = 'ensemble', bendSemis = 0) {
   const s0 = Math.floor(start);
   const n = Math.min(Math.floor(durSec * SR), bufs.len - s0);
@@ -1537,11 +1653,11 @@ function addStringNote(bufs, start, durSec, freq, amp, pan = 0, rand = null, sty
 
   const detunes = isCello ? [-0.0024, 0.0024] : isSolo ? [0] : [-0.0062, -0.0028, 0, 0.0031, 0.0064];
   const vCount = detunes.length;
-  const ph = new Float64Array(vCount);
-  const vibRates = new Float64Array(vCount);
-  const vibPhases = new Float64Array(vCount);
-  const vGainsL = new Float64Array(vCount);
-  const vGainsR = new Float64Array(vCount);
+  const ph = _strPh;
+  const vibRates = _strVibR;
+  const vibPhases = _strVibP;
+  const vGainsL = _strGL;
+  const vGainsR = _strGR;
 
   for (let v = 0; v < vCount; v++) {
     ph[v] = rand ? rand() : (v * 0.27) % 1;
@@ -1632,10 +1748,11 @@ function addWindOrBrass(bufs, start, durSec, freq, amp, pan = 0, style = 'whistl
     const overRatio = isMarimba ? 3.98 : 3.99;
     const overDec = isMarimba ? 26 : 18;
     const overAmp = isMarimba ? 0.28 : 0.22;
+    const relVm = Math.min(1200, Math.floor(n * 0.35));
     for (let i = 0; i < n; i++) {
       const t = i / SR;
       const atk = Math.min(1, t / 0.004);
-      const rel = i > n - 1200 ? (n - i) / 1200 : 1;
+      const rel = i > n - relVm ? (n - i) / Math.max(1, relVm) : 1;
       const tremL = isMarimba ? 1.0 : 0.82 + 0.18 * Math.sin(2 * Math.PI * 5.4 * t);
       const tremR = isMarimba ? 1.0 : 0.82 - 0.18 * Math.sin(2 * Math.PI * 5.4 * t);
       const overtone = overAmp * Math.sin(2 * Math.PI * freq * overRatio * t) * Math.exp(-t * overDec);
@@ -1645,7 +1762,7 @@ function addWindOrBrass(bufs, start, durSec, freq, amp, pan = 0, style = 'whistl
       bufs.L[s0 + i] += oL;
       bufs.R[s0 + i] += oR;
       if (revSend > 0) { bufs.revL[s0 + i] += oL * revSend; bufs.revR[s0 + i] += oR * revSend; }
-      if (delSend > 0) { bufs.delL[s0 + i] += oL * delSend; bufs.delR[s0 + i] += oR * delSend; }
+      if (delSend > 0 && bufs.delL) { bufs.delL[s0 + i] += oL * delSend; bufs.delR[s0 + i] += oR * delSend; }
     }
     return;
   }
@@ -1655,14 +1772,14 @@ function addWindOrBrass(bufs, start, durSec, freq, amp, pan = 0, style = 'whistl
     const [glA, grA] = panGains(clamp(pan - 0.24, -0.85, 0.85));
     const [glB, grB] = panGains(clamp(pan + 0.24, -0.85, 0.85));
     let p1 = 0, p2 = 0.27, p3 = 0.63;
-    let svfLpL = 0, svfBpL = 0, svfLpR = 0, svfBpR = 0;
+    let svfLpL = 0, svfBpL = 0, svfLpR = 0, svfBpR = 0, brassSvfF = 0.1;
     const fStart = glideFromFreq > 0 ? glideFromFreq : freq * 0.978;
     const relSamples = Math.min(Math.floor(0.048 * SR), Math.floor(n * 0.25));
-    const buzzBp = createBiquad('bandpass', 1550, 1.3);
-    const bellFormL = createBiquad('peaking', 1150, 1.3, 2.2);
-    const bellFormR = createBiquad('peaking', 1220, 1.3, 2.2);
-    const hpL = createBiquad('highpass', 55, 0.707);
-    const hpR = createBiquad('highpass', 55, 0.707);
+    const buzzBp = newBiquad('bandpass', 1550, 1.3);
+    const bellFormL = newBiquad('peaking', 1150, 1.3, 2.2);
+    const bellFormR = newBiquad('peaking', 1220, 1.3, 2.2);
+    const hpL = newBiquad('highpass', 55, 0.707);
+    const hpR = newBiquad('highpass', 55, 0.707);
 
     for (let i = 0; i < n; i++) {
       const t = i / SR;
@@ -1681,43 +1798,49 @@ function addWindOrBrass(bufs, start, durSec, freq, amp, pan = 0, style = 'whistl
       const hornA = Math.tanh((Math.sin(w1) * 0.85 + Math.sin(2 * w1) * 0.50 + (2 * p1 - 1 - polyBlep(p1, dt1)) * 0.38) * 1.12);
       const hornB = Math.tanh((Math.sin(w2) * 0.85 + Math.sin(2 * w2) * 0.50 + (2 * p2 - 1 - polyBlep(p2, dt2)) * 0.38) * 1.12);
       const bone = Math.sin(2 * Math.PI * p3) * (0.12 * Math.exp(-t * 5.0));
-      const lipNz = rand ? buzzBp(rand() * 2 - 1) * Math.exp(-t * 105) * 0.14 : 0;
+      const lipNz = rand ? stepBiquad(buzzBp, rand() * 2 - 1) * Math.exp(-t * 105) * 0.14 : 0;
 
       // Brassy filter flare opens sharply right after tongue attack then settles warm
-      const flare = Math.sin(Math.min(1, t / 0.036) * Math.PI * 0.5) * (0.42 + 0.58 * Math.exp(-t * 2.8));
-      const fc = clamp(380 + 3600 * flare, 320, 4200);
-      const svfF = clamp(2 * Math.sin((Math.PI * fc) / SR), 0.01, 0.78);
+      let svfF = 0.1;
+      if ((i & 15) === 0) {
+        const flare = Math.sin(Math.min(1, t / 0.036) * Math.PI * 0.5) * (0.42 + 0.58 * Math.exp(-t * 2.8));
+        const fc = clamp(380 + 3600 * flare, 320, 4200);
+        svfF = clamp(2 * Math.sin((Math.PI * fc) / SR), 0.01, 0.78);
+        brassSvfF = svfF;
+      } else {
+        svfF = brassSvfF;
+      }
 
-      const rawA = bellFormL(hornA + bone + lipNz);
-      const rawB = bellFormR(hornB + bone - lipNz * 0.5);
+      const rawA = stepBiquad(bellFormL, hornA + bone + lipNz);
+      const rawB = stepBiquad(bellFormR, hornB + bone - lipNz * 0.5);
       svfBpL += svfF * (rawA - svfLpL - 0.78 * svfBpL); svfLpL += svfF * svfBpL;
       svfBpR += svfF * (rawB - svfLpR - 0.78 * svfBpR); svfLpR += svfF * svfBpR;
 
       const env = atk * rel * Math.exp(-t * 0.85) * amp;
-      const sA = hpL(svfLpL) * env;
-      const sB = hpR(svfLpR) * env;
+      const sA = stepBiquad(hpL, svfLpL) * env;
+      const sB = stepBiquad(hpR, svfLpR) * env;
       const oL = sA * glA + sB * glB;
       const oR = sA * grA + sB * grB;
       bufs.L[s0 + i] += oL;
       bufs.R[s0 + i] += oR;
       if (revSend > 0) { bufs.revL[s0 + i] += oL * revSend; bufs.revR[s0 + i] += oR * revSend; }
-      if (delSend > 0) { bufs.delL[s0 + i] += oL * delSend; bufs.delR[s0 + i] += oR * delSend; }
+      if (delSend > 0 && bufs.delL) { bufs.delL[s0 + i] += oL * delSend; bufs.delR[s0 + i] += oR * delSend; }
     }
     return;
   }
 
   let ph1 = 0;
   let breathHp = 0, breathPrev = 0, breathLp = 0;
-  let svfLp = 0, svfBp = 0;
+  let svfLp = 0, svfBp = 0, saxSvfF = 0.1;
   const fStart = glideFromFreq > 0 ? glideFromFreq : freq * (style === 'sax' ? 0.982 : 1.012);
   const scoopRate = style === 'sax' ? 48 : 72;
 
   // Conical Tenor Sax resonance + warm bell LP (zero sawtooth kazoo nasality!)
-  const form1 = style === 'sax' ? createBiquad('peaking', 440, 1.05, 4.0) : null;
-  const form2 = style === 'sax' ? createBiquad('peaking', 1120, 1.35, -3.5) : null;
-  const saxDcHp = style === 'sax' ? createBiquad('highpass', 55, 0.707) : null;
-  const saxWarmLp = style === 'sax' ? createBiquad('lowpass', 2200, 0.707) : createBiquad('lowpass', 4200, 0.707);
-  const whistleAirBp = style === 'whistle' ? createBiquad('bandpass', clamp(freq * 1.15, 780, 3100), 1.4) : null;
+  const form1 = style === 'sax' ? newBiquad('peaking', 440, 1.05, 4.0) : null;
+  const form2 = style === 'sax' ? newBiquad('peaking', 1120, 1.35, -3.5) : null;
+  const saxDcHp = style === 'sax' ? newBiquad('highpass', 55, 0.707) : null;
+  const saxWarmLp = style === 'sax' ? newBiquad('lowpass', 2200, 0.707) : newBiquad('lowpass', 4200, 0.707);
+  const whistleAirBp = style === 'whistle' ? newBiquad('bandpass', clamp(freq * 1.15, 780, 3100), 1.4) : null;
 
   const atkSec = style === 'whistle' ? 0.022 : 0.036;
   const relSamples = Math.min(Math.floor(0.085 * SR), Math.floor(n * 0.28));
@@ -1741,7 +1864,7 @@ function addWindOrBrass(bufs, start, durSec, freq, amp, pan = 0, style = 'whistl
       const nz = rand() * 2 - 1;
       if (style === 'whistle') {
         const chiff = Math.exp(-t * 62) * 0.16;
-        breath = whistleAirBp(nz) * (chiff + 0.042);
+        breath = stepBiquad(whistleAirBp, nz) * (chiff + 0.042);
       } else {
         breathHp = 0.76 * (breathHp + nz - breathPrev); breathPrev = nz;
         breathLp += 0.22 * (breathHp - breathLp);
@@ -1755,19 +1878,21 @@ function addWindOrBrass(bufs, start, durSec, freq, amp, pan = 0, style = 'whistl
       const chiffHarm = Math.sin(w * 2) * (0.14 + 0.06 * Math.exp(-t * 36));
       const bore = Math.sin(w) * 0.80 + chiffHarm + Math.sin(w * 3) * 0.04;
       const express = 0.78 + 0.22 * Math.sin(Math.PI * clamp(t / durSec, 0, 1));
-      s = saxWarmLp(bore + breath) * express * Math.exp(-t * 0.30);
+      s = stepBiquad(saxWarmLp, bore + breath) * express * Math.exp(-t * 0.30);
     } else {
       // Asymmetrical conical single-reed wave shaping + DC blocking highpass
       const w = 2 * Math.PI * ph1;
       const expr = Math.sin(Math.min(1, t / Math.max(0.06, durSec * 0.35)) * Math.PI * 0.5);
       const drive = 1.05 + 0.70 * expr;
       const rawReed = Math.sin(w) * 0.74 + Math.sin(2 * w) * 0.38 + Math.sin(3 * w) * 0.14;
-      const reed = saxDcHp(Math.tanh(rawReed * drive + 0.14) - 0.139);
-      const shaped = saxWarmLp(form2(form1(reed)));
-      const fc = clamp(520 + 1350 * expr, 340, 2200);
-      const svfF = clamp(2 * Math.sin((Math.PI * fc) / SR), 0.01, 0.65);
-      svfBp += svfF * ((shaped + breath) - svfLp - 0.88 * svfBp);
-      svfLp += svfF * svfBp;
+      const reed = stepBiquad(saxDcHp, Math.tanh(rawReed * drive + 0.14) - 0.139);
+      const shaped = stepBiquad(saxWarmLp, stepBiquad(form2, stepBiquad(form1, reed)));
+      if ((i & 15) === 0) {
+        const fc = clamp(520 + 1350 * expr, 340, 2200);
+        saxSvfF = clamp(2 * Math.sin((Math.PI * fc) / SR), 0.01, 0.65);
+      }
+      svfBp += saxSvfF * ((shaped + breath) - svfLp - 0.88 * svfBp);
+      svfLp += saxSvfF * svfBp;
       s = svfLp * Math.exp(-t * 0.38);
     }
 
@@ -1775,13 +1900,17 @@ function addWindOrBrass(bufs, start, durSec, freq, amp, pan = 0, style = 'whistl
     bufs.L[s0 + i] += out * gL;
     bufs.R[s0 + i] += out * gR;
     if (revSend > 0) { bufs.revL[s0 + i] += out * gL * revSend; bufs.revR[s0 + i] += out * gR * revSend; }
-    if (delSend > 0) { bufs.delL[s0 + i] += out * gL * delSend; bufs.delR[s0 + i] += out * gR * delSend; }
+    if (delSend > 0 && bufs.delL) { bufs.delL[s0 + i] += out * gL * delSend; bufs.delR[s0 + i] += out * gR * delSend; }
   }
 }
 
 // ============================================================================
 // WIDE STEREO ANALOG SYNTHS (Supersaw, Lead, Pluck, Warm Pad)
 // ============================================================================
+const _synPh = new Float64Array(8);
+const _synGL = new Float64Array(8);
+const _synGR = new Float64Array(8);
+
 function addSynthVoice(bufs, start, durSec, freq, amp, pan = 0, style = 'supersaw', opts = {}) {
   const s0 = Math.floor(start);
   const n = Math.min(Math.floor(durSec * SR), bufs.len - s0);
@@ -1808,9 +1937,9 @@ function addSynthVoice(bufs, start, durSec, freq, amp, pan = 0, style = 'supersa
     style === 'warmPad'    ? [-0.0075, -0.0025, 0.0025, 0.0075] :
                              [-0.007, 0, 0.007];
   const vCount = detunes.length;
-  const phases = new Float64Array(vCount);
-  const vGainL = new Float64Array(vCount);
-  const vGainR = new Float64Array(vCount);
+  const phases = _synPh;
+  const vGainL = _synGL;
+  const vGainR = _synGR;
   const norm = 1 / Math.max(1, vCount * 0.56);
 
   for (let v = 0; v < vCount; v++) {
@@ -1827,15 +1956,39 @@ function addSynthVoice(bufs, start, durSec, freq, amp, pan = 0, style = 'supersa
   const relSamples = Math.min(Math.floor((style === 'warmPad' ? 0.20 : 0.05) * SR), Math.floor(n * 0.4));
   const dampQ = style === 'pluckSynth' || style === 'popLead' ? 0.65 : 0.78;
   const isPopLead = style === 'popLead';
+  const isWarmPad = style === 'warmPad';
+  const hasVib = style === 'anthemLead' || isPopLead;
+  const decayRate =
+    style === 'pluckSynth' ? 4.0 :
+    isPopLead              ? 1.4 :
+    style === 'anthemLead' ? 0.55 : 0;
+  const decayMul = decayRate > 0 ? Math.exp(-decayRate / SR) : 1.0;
+  let decayEnv = 1.0;
+  let svfF = clamp(2 * Math.sin((Math.PI * clamp(cutoffHz, 240, 8000)) / SR), 0.008, 0.80);
+  let instFreq = fStart;
+  const sendOLScale = 0.55 + 0.45 * gL;
+  const sendORScale = 0.55 + 0.45 * gR;
+  const useDel = delSend > 0 && bufs.delL !== null;
 
   for (let i = 0; i < n; i++) {
     const t = i / SR;
     const atk = Math.min(1, t / atkSec);
     const rel = i > n - relSamples ? (n - i) / Math.max(1, relSamples) : 1;
-    const vib = (style === 'anthemLead' || isPopLead) ? 1 + 0.0036 * clamp((t - 0.14) / 0.24, 0, 1) * Math.sin(2 * Math.PI * 5.6 * t) : 1;
-    const instFreq = (freq + (fStart - freq) * Math.exp(-t * 36)) * vib;
+    if ((i & 15) === 0) {
+      const vib = hasVib ? 1 + 0.0036 * clamp((t - 0.14) / 0.24, 0, 1) * Math.sin(2 * Math.PI * 5.6 * t) : 1;
+      instFreq = (glideFromFreq > 0 ? freq + (fStart - freq) * Math.exp(-t * 36) : freq) * vib;
+      if (!isWarmPad) {
+        const fc =
+          style === 'pluckSynth' ? clamp(340 + cutoffHz * Math.exp(-t * 9.0), 180, 7400) :
+          isPopLead              ? clamp(750 + cutoffHz * Math.exp(-t * 5.5), 320, 5600) :
+          style === 'supersaw'   ? clamp(cutoffHz * (0.62 + 0.38 * Math.exp(-t * 2.5)), 240, 8000) :
+                                   clamp(cutoffHz * (0.68 + 0.32 * Math.exp(-t * 4.5)), 380, 6200);
+        svfF = clamp(2 * Math.sin((Math.PI * fc) / SR), 0.008, 0.80);
+      }
+    }
 
     let sumL = 0, sumR = 0;
+    const fmAmt = isPopLead ? 0.85 * Math.exp(-t * 18) : 0;
     for (let v = 0; v < vCount; v++) {
       const f = instFreq * (1 + detunes[v]);
       const dt = f / SR;
@@ -1843,40 +1996,29 @@ function addSynthVoice(bufs, start, durSec, freq, amp, pan = 0, style = 'supersa
       if (p >= 1) p -= 1;
       phases[v] = p;
       const saw = 2 * p - 1 - polyBlep(p, dt);
-      const tri = 4 * Math.abs(p - 0.5) - 1;
-      const fmBell = isPopLead ? Math.sin(2 * Math.PI * p + 0.85 * Math.exp(-t * 18) * Math.sin(4 * Math.PI * p)) : 0;
-      const osc = style === 'warmPad'
-        ? saw * 0.52 + Math.sin(2 * Math.PI * p) * 0.48
-        : isPopLead
-        ? fmBell * 0.60 + tri * 0.24 + saw * 0.16
-        : saw;
+      let osc = saw;
+      if (isWarmPad) {
+        osc = saw * 0.52 + Math.sin(2 * Math.PI * p) * 0.48;
+      } else if (isPopLead) {
+        const tri = 4 * Math.abs(p - 0.5) - 1;
+        const fmBell = Math.sin(2 * Math.PI * p + fmAmt * Math.sin(4 * Math.PI * p));
+        osc = fmBell * 0.60 + tri * 0.24 + saw * 0.16;
+      }
       sumL += osc * vGainL[v];
       sumR += osc * vGainR[v];
     }
 
-    const fc =
-      style === 'pluckSynth' ? clamp(340 + cutoffHz * Math.exp(-t * 9.0), 180, 7400) :
-      isPopLead              ? clamp(750 + cutoffHz * Math.exp(-t * 5.5), 320, 5600) :
-      style === 'supersaw'   ? clamp(cutoffHz * (0.62 + 0.38 * Math.exp(-t * 2.5)), 240, 8000) :
-      style === 'warmPad'    ? clamp(cutoffHz, 240, 4400) :
-                               clamp(cutoffHz * (0.68 + 0.32 * Math.exp(-t * 4.5)), 380, 6200);
-    const svfF = clamp(2 * Math.sin((Math.PI * fc) / SR), 0.008, 0.80);
-
     bpL += svfF * (sumL - lpL - dampQ * bpL); lpL += svfF * bpL;
     bpR += svfF * (sumR - lpR - dampQ * bpR); lpR += svfF * bpR;
 
-    const decayEnv =
-      style === 'pluckSynth' ? Math.exp(-t * 4.0) :
-      isPopLead              ? Math.exp(-t * 1.4) :
-      style === 'anthemLead' ? Math.exp(-t * 0.55) : 1.0;
-
     const env = atk * rel * decayEnv * amp;
-    const oL = lpL * env * (0.55 + 0.45 * gL);
-    const oR = lpR * env * (0.55 + 0.45 * gR);
+    decayEnv *= decayMul;
+    const oL = lpL * env * sendOLScale;
+    const oR = lpR * env * sendORScale;
     outL[s0 + i] += oL;
     outR[s0 + i] += oR;
     if (revSend > 0) { bufs.revL[s0 + i] += oL * revSend; bufs.revR[s0 + i] += oR * revSend; }
-    if (delSend > 0) { bufs.delL[s0 + i] += oL * delSend; bufs.delR[s0 + i] += oR * delSend; }
+    if (useDel) { bufs.delL[s0 + i] += oL * delSend; bufs.delR[s0 + i] += oR * delSend; }
   }
 }
 
@@ -1957,19 +2099,19 @@ function processElectricGuitarBus(inL, inR, outL, outR, revL, revR, delL, delR, 
   // Creamy tube overdrive for lead solos (~18x); punchy Marshall/Mesa crunch for rhythm chords (~45-65x)
   const inGain = isLead ? 5.6 : isMetal ? 9.2 : 7.2;
   const stage1Drive = isLead ? 1.45 : isMetal ? 1.95 : 1.6;
-  const stage2Drive = isLead ? 1.35 : (drive / 22) * (isMetal ? 1.95 : 1.5);
+  const stage2Drive = isLead ? (drive / 22) * 1.35 : (drive / 22) * (isMetal ? 1.95 : 1.5);
   const stage3Drive = isLead ? 1.18 : isMetal ? 1.40 : 1.25;
   const asym1Off = Math.tanh(0.18);
   const asym2Off = Math.tanh(-0.14);
 
   const makeChain = () => ({
-    hp: createBiquad('highpass', isMetal ? 66 : 72, 0.707),
-    tsMid: createBiquad('peaking', isLead ? 920 : 800, 0.90, isLead ? 4.2 : 4.4),
-    preLp: createBiquad('lowpass', 5200, 0.707),
-    interHp: createBiquad('highpass', isMetal ? 128 : 102, 0.707),
-    interLp: createBiquad('lowpass', 4600, 0.707),
-    cabLp: createBiquad('lowpass', isLead ? 4100 : isMetal ? 3750 : 3950, 0.707),
-    cabHp: createBiquad('highpass', 72, 0.707),
+    hp: newBiquad('highpass', isMetal ? 66 : 72, 0.707),
+    tsMid: newBiquad('peaking', isLead ? 920 : 800, 0.90, isLead ? 4.2 : 4.4),
+    preLp: newBiquad('lowpass', 5200, 0.707),
+    interHp: newBiquad('highpass', isMetal ? 128 : 102, 0.707),
+    interLp: newBiquad('lowpass', 4600, 0.707),
+    cabLp: newBiquad('lowpass', isLead ? 4100 : isMetal ? 3750 : 3950, 0.707),
+    cabHp: newBiquad('highpass', 72, 0.707),
   });
 
   const cL = makeChain();
@@ -1981,43 +2123,64 @@ function processElectricGuitarBus(inL, inR, outL, outR, revL, revR, delL, delR, 
 
   const outGain = isLead ? 0.13 : isMetal ? 0.24 : 0.25;
   let prevPreL = 0, prevPreR = 0;
-  let sustainEnvL = 0, sustainEnvR = 0;
-  let gateEnvL = 0, gateEnvR = 0;
+  let prevInterL = 0, prevInterR = 0;
+  let sustainEnv = 0;
+  let gateEnv = 0;
+  let tailLeft = 0;
 
-  const triode1 = (x) => Math.tanh(x * stage1Drive + 0.18) - asym1Off;
-  const triode23 = (x) => Math.tanh((Math.tanh(x * stage2Drive - 0.14) - asym2Off) * stage3Drive);
+  const len = inL.length;
+  for (let i = 0; i < len; ) {
+    // Fast-skip fully silent 64-sample blocks once gate and FIR/filter tails settle
+    if (tailLeft <= 0 && (i & 63) === 0) {
+      const end = Math.min(len, i + 64);
+      let any = false;
+      for (let j = i; j < end; j++) {
+        if (inL[j] !== 0 || inR[j] !== 0) { any = true; break; }
+      }
+      if (!any) { i = end; continue; }
+    }
 
-  for (let i = 0; i < inL.length; i++) {
     const rawL = inL[i] * inGain;
     const rawR = inR[i] * inGain;
 
-    const absL = Math.abs(rawL), absR = Math.abs(rawR);
-    gateEnvL += (absL > gateEnvL ? 0.08 : 0.0009) * (absL - gateEnvL);
-    gateEnvR += (absR > gateEnvR ? 0.08 : 0.0009) * (absR - gateEnvR);
-    const gL = gateEnvL > 0.012 ? 1 : gateEnvL / 0.012;
-    const gR = gateEnvR > 0.012 ? 1 : gateEnvR / 0.012;
+    // Stereo-linked detector preserves center image during gating & lead compression
+    const absMax = Math.max(Math.abs(rawL), Math.abs(rawR));
+    if (absMax > 0) tailLeft = 1024;
+    else if (tailLeft > 0) tailLeft--;
 
-    let compL = 1, compR = 1;
+    gateEnv += (absMax > gateEnv ? 0.08 : 0.0009) * (absMax - gateEnv);
+    const gate = gateEnv > 0.012 ? 1 : gateEnv / 0.012;
+
+    let comp = 1;
     if (isLead) {
-      sustainEnvL += (absL > sustainEnvL ? 0.018 : 0.0007) * (absL - sustainEnvL);
-      sustainEnvR += (absR > sustainEnvR ? 0.018 : 0.0007) * (absR - sustainEnvR);
-      compL = gL > 0.05 ? clamp(0.85 / (sustainEnvL + 0.16), 0.70, 3.2) : 0.70;
-      compR = gR > 0.05 ? clamp(0.85 / (sustainEnvR + 0.16), 0.70, 3.2) : 0.70;
+      sustainEnv += (absMax > sustainEnv ? 0.018 : 0.0007) * (absMax - sustainEnv);
+      comp = gate > 0.05 ? clamp(0.85 / (sustainEnv + 0.16), 0.70, 3.2) : 0.70;
     }
 
-    const preL = cL.preLp(cL.tsMid(cL.hp(rawL * compL * gL)));
+    const driveMul = comp * gate;
+    const preL = stepBiquad(cL.preLp, stepBiquad(cL.tsMid, stepBiquad(cL.hp, rawL * driveMul)));
     const midL = 0.5 * (prevPreL + preL);
     prevPreL = preL;
-    const st1L = 0.5 * (triode1(midL) + triode1(preL));
-    const interL = cL.interLp(cL.interHp(st1L));
-    const satL = 0.5 * (triode23(interL * 0.96) + triode23(interL));
+    const st1L = 0.5 * ((Math.tanh(midL * stage1Drive + 0.18) - asym1Off) + (Math.tanh(preL * stage1Drive + 0.18) - asym1Off));
+    const interL = stepBiquad(cL.interLp, stepBiquad(cL.interHp, st1L));
+    const midInterL = 0.5 * (prevInterL + interL);
+    prevInterL = interL;
+    const satL = 0.5 * (
+      Math.tanh((Math.tanh(midInterL * stage2Drive - 0.14) - asym2Off) * stage3Drive) +
+      Math.tanh((Math.tanh(interL * stage2Drive - 0.14) - asym2Off) * stage3Drive)
+    );
 
-    const preR = cR.preLp(cR.tsMid(cR.hp(rawR * compR * gR)));
+    const preR = stepBiquad(cR.preLp, stepBiquad(cR.tsMid, stepBiquad(cR.hp, rawR * driveMul)));
     const midR = 0.5 * (prevPreR + preR);
     prevPreR = preR;
-    const st1R = 0.5 * (triode1(midR) + triode1(preR));
-    const interR = cR.interLp(cR.interHp(st1R));
-    const satR = 0.5 * (triode23(interR * 0.96) + triode23(interR));
+    const st1R = 0.5 * ((Math.tanh(midR * stage1Drive + 0.18) - asym1Off) + (Math.tanh(preR * stage1Drive + 0.18) - asym1Off));
+    const interR = stepBiquad(cR.interLp, stepBiquad(cR.interHp, st1R));
+    const midInterR = 0.5 * (prevInterR + interR);
+    prevInterR = interR;
+    const satR = 0.5 * (
+      Math.tanh((Math.tanh(midInterR * stage2Drive - 0.14) - asym2Off) * stage3Drive) +
+      Math.tanh((Math.tanh(interR * stage2Drive - 0.14) - asym2Off) * stage3Drive)
+    );
 
     // Real 48-tap 4x12 Cabinet Impulse Response FIR convolution
     histL[hPos] = satL;
@@ -2032,24 +2195,25 @@ function processElectricGuitarBus(inL, inR, outL, outR, revL, revR, delL, delR, 
     }
     if (++hPos >= CAB_IR_LEN) hPos = 0;
 
-    const cabL = cL.cabLp(cL.cabHp(convL)) * outGain;
-    const cabR = cR.cabLp(cR.cabHp(convR)) * outGain;
+    const cabL = stepBiquad(cL.cabLp, stepBiquad(cL.cabHp, convL)) * outGain;
+    const cabR = stepBiquad(cR.cabLp, stepBiquad(cR.cabHp, convR)) * outGain;
 
     outL[i] += cabL;
     outR[i] += cabR;
     if (revSend > 0) { revL[i] += cabL * revSend; revR[i] += cabR * revSend; }
-    if (delSend > 0) { delL[i] += cabL * delSend; delR[i] += cabR * delSend; }
+    if (delSend > 0 && delL) { delL[i] += cabL * delSend; delR[i] += cabR * delSend; }
+    i++;
   }
 }
 
 function processAcousticBodyBus(bufs, revSend = 0.20, stereoWiden = true) {
   const mk = () => ({
-    hp: createBiquad('highpass', 72, 0.707),
-    air: createBiquad('bandpass', 106, 1.4),
-    top: createBiquad('bandpass', 222, 1.4),
-    warm: createBiquad('peaking', 410, 1.2, 1.6),
-    shine: createBiquad('highshelf', 3800, 0.707, 1.6),
-    lp: createBiquad('lowpass', 8600, 0.707),
+    hp: newBiquad('highpass', 72, 0.707),
+    air: newBiquad('bandpass', 106, 1.4),
+    top: newBiquad('bandpass', 222, 1.4),
+    warm: newBiquad('peaking', 410, 1.2, 1.6),
+    shine: newBiquad('highshelf', 3800, 0.707, 1.6),
+    lp: newBiquad('lowpass', 8600, 0.707),
   });
   const bL = mk(), bR = mk();
   const haasN = 420; // ~9.5ms neck/body stereo mic offset
@@ -2057,10 +2221,10 @@ function processAcousticBodyBus(bufs, revSend = 0.20, stereoWiden = true) {
   let hIdx = 0;
 
   for (let i = 0; i < bufs.len; i++) {
-    const xL = bL.hp(bufs.acL[i]);
-    const xR = bR.hp(bufs.acR[i]);
-    const yL = bL.lp(bL.shine(bL.warm(xL * 0.80 + bL.air(xL) * 0.22 + bL.top(xL) * 0.16)));
-    const yR = bR.lp(bR.shine(bR.warm(xR * 0.80 + bR.air(xR) * 0.22 + bR.top(xR) * 0.16)));
+    const xL = stepBiquad(bL.hp, bufs.acL[i]);
+    const xR = stepBiquad(bR.hp, bufs.acR[i]);
+    const yL = stepBiquad(bL.lp, stepBiquad(bL.shine, stepBiquad(bL.warm, xL * 0.80 + stepBiquad(bL.air, xL) * 0.22 + stepBiquad(bL.top, xL) * 0.16)));
+    const yR = stepBiquad(bR.lp, stepBiquad(bR.shine, stepBiquad(bR.warm, xR * 0.80 + stepBiquad(bR.air, xR) * 0.22 + stepBiquad(bR.top, xR) * 0.16)));
     const delayed = haasRing[hIdx];
     haasRing[hIdx] = yL - yR;
     if (++hIdx >= haasN) hIdx = 0;
@@ -2079,17 +2243,17 @@ function processAcousticBodyBus(bufs, revSend = 0.20, stereoWiden = true) {
 
 function processStringFormantBus(bufs, revSend = 0.48) {
   const mk = () => ({
-    hp: createBiquad('highpass', 58, 0.707),
-    f1: createBiquad('peaking', 265, 1.9, 3.8),
-    f2: createBiquad('peaking', 520, 1.8, 2.5),
-    f3: createBiquad('peaking', 1080, 1.6, -2.8),
-    f4: createBiquad('peaking', 2400, 1.7, 3.0),
-    lp: createBiquad('lowpass', 6400, 0.707),
+    hp: newBiquad('highpass', 58, 0.707),
+    f1: newBiquad('peaking', 265, 1.9, 3.8),
+    f2: newBiquad('peaking', 520, 1.8, 2.5),
+    f3: newBiquad('peaking', 1080, 1.6, -2.8),
+    f4: newBiquad('peaking', 2400, 1.7, 3.0),
+    lp: newBiquad('lowpass', 6400, 0.707),
   });
   const cL = mk(), cR = mk();
   for (let i = 0; i < bufs.len; i++) {
-    const yL = cL.lp(cL.f4(cL.f3(cL.f2(cL.f1(cL.hp(bufs.strL[i]))))));
-    const yR = cR.lp(cR.f4(cR.f3(cR.f2(cR.f1(cR.hp(bufs.strR[i]))))));
+    const yL = stepBiquad(cL.lp, stepBiquad(cL.f4, stepBiquad(cL.f3, stepBiquad(cL.f2, stepBiquad(cL.f1, stepBiquad(cL.hp, bufs.strL[i]))))));
+    const yR = stepBiquad(cR.lp, stepBiquad(cR.f4, stepBiquad(cR.f3, stepBiquad(cR.f2, stepBiquad(cR.f1, stepBiquad(cR.hp, bufs.strR[i]))))));
     bufs.L[i] += yL;
     bufs.R[i] += yR;
     if (revSend > 0) {
@@ -2100,31 +2264,30 @@ function processStringFormantBus(bufs, revSend = 0.48) {
 }
 
 function applySidechainBus(bufs, duckDepth = 0.72, releaseSec = 0.22) {
+  if (!bufs.scL) return;
   const n = bufs.len;
-  const env = new Float32Array(n).fill(1.0);
   const atkSamples = Math.floor(0.004 * SR);
   const relSamples = Math.floor(releaseSec * SR);
+  const span = atkSamples + relSamples;
+  const kicks = bufs.kickSamples;
+  if (kicks.length > 1) kicks.sort((a, b) => a - b);
 
-  for (let k = 0; k < bufs.kickSamples.length; k++) {
-    const start = bufs.kickSamples[k];
-    const end = Math.min(n, start + atkSamples + relSamples);
-    for (let i = start; i < end; i++) {
-      const d = i - start;
-      let g = 1;
-      if (d < atkSamples) {
-        g = 1 - duckDepth * (d / atkSamples);
-      } else {
-        const u = (d - atkSamples) / Math.max(1, relSamples);
-        g = 1 - duckDepth * Math.exp(-u * 3.2) * (1 - u);
-      }
-      if (g < env[i]) env[i] = g;
-    }
-  }
-
+  let kHead = 0;
   for (let i = 0; i < n; i++) {
-    const g = env[i];
-    bufs.L[i] += bufs.scL[i] * g;
-    bufs.R[i] += bufs.scR[i] * g;
+    const sL = bufs.scL[i];
+    const sR = bufs.scR[i];
+    if (sL === 0 && sR === 0) continue;
+    while (kHead < kicks.length && i >= kicks[kHead] + span) kHead++;
+    let g = 1.0;
+    for (let k = kHead; k < kicks.length && kicks[k] <= i; k++) {
+      const d = i - kicks[k];
+      const kg = d < atkSamples
+        ? 1 - duckDepth * (d / atkSamples)
+        : 1 - duckDepth * Math.exp(-((d - atkSamples) / Math.max(1, relSamples)) * 3.2) * (1 - (d - atkSamples) / Math.max(1, relSamples));
+      if (kg < g) g = kg;
+    }
+    bufs.L[i] += sL * g;
+    bufs.R[i] += sR * g;
   }
 }
 
@@ -2132,6 +2295,7 @@ function applySidechainBus(bufs, duckDepth = 0.72, releaseSec = 0.22) {
 // FILTERED PING-PONG DELAY, CROSS-FED STEREO HALL/ROOM REVERB & BS.1770 MASTERING
 // ============================================================================
 function applyStereoDelay(bufs, delaySec, feedback = 0.34) {
+  if (!bufs.delL) return;
   const dL = Math.max(100, Math.floor(delaySec * SR));
   const dR = Math.max(100, Math.floor(delaySec * 0.75 * SR));
   const lineL = new Float32Array(dL);
@@ -2170,15 +2334,15 @@ function applyStereoReverb(bufs, roomSize = 0.80, damp = 0.34, wetGain = 0.38) {
   const t1 = Math.floor(0.007 * SR), t2 = Math.floor(0.013 * SR), t3 = Math.floor(0.021 * SR), t4 = Math.floor(0.031 * SR);
   let erIdx = 0;
 
-  const hpL = createBiquad('highpass', 175, 0.707);
-  const hpR = createBiquad('highpass', 175, 0.707);
+  const hpL = newBiquad('highpass', 175, 0.707);
+  const hpR = newBiquad('highpass', 175, 0.707);
   const fb = clamp(roomSize, 0.40, 0.90);
   const d1 = clamp(damp, 0.12, 0.75);
   const d2 = 1 - d1;
 
   for (let i = 0; i < bufs.len; i++) {
-    const inL = hpL(bufs.revL[i]);
-    const inR = hpR(bufs.revR[i]);
+    const inL = stepBiquad(hpL, bufs.revL[i]);
+    const inR = stepBiquad(hpR, bufs.revR[i]);
 
     erRingL[erIdx] = inL;
     erRingR[erIdx] = inR;
@@ -2234,10 +2398,10 @@ function applyStereoReverb(bufs, roomSize = 0.80, damp = 0.34, wetGain = 0.38) {
 }
 
 function measureLufsBS1770(bufL, bufR, n) {
-  const s1L = createBiquad('highshelf', 1681.97, 0.70717, 4.0);
-  const s2L = createBiquad('highpass', 38.14, 0.50033);
-  const s1R = createBiquad('highshelf', 1681.97, 0.70717, 4.0);
-  const s2R = createBiquad('highpass', 38.14, 0.50033);
+  const s1L = newBiquad('highshelf', 1681.97, 0.70717, 4.0);
+  const s2L = newBiquad('highpass', 38.14, 0.50033);
+  const s1R = newBiquad('highshelf', 1681.97, 0.70717, 4.0);
+  const s2R = newBiquad('highpass', 38.14, 0.50033);
 
   const hop = Math.floor(0.1 * SR);
   const numSub = Math.floor(n / hop);
@@ -2248,8 +2412,8 @@ function measureLufsBS1770(bufL, bufR, n) {
     const start = b * hop;
     let sum = 0;
     for (let j = 0; j < hop; j++) {
-      const yl = s2L(s1L(bufL[start + j]));
-      const yr = s2R(s1R(bufR[start + j]));
+      const yl = stepBiquad(s2L, stepBiquad(s1L, bufL[start + j]));
+      const yr = stepBiquad(s2R, stepBiquad(s1R, bufR[start + j]));
       sum += yl * yl + yr * yr;
     }
     subPowers[b] = sum / hop;
@@ -2285,12 +2449,12 @@ function masterAndInterleave(bufs, targetLufs = -14.0) {
   const fadeIn = Math.min(Math.floor(0.03 * SR), n);
   const fadeOut = Math.min(Math.floor(3.0 * SR), n);
 
-  const dcL = createBiquad('highpass', 24, 0.707);
-  const dcR = createBiquad('highpass', 24, 0.707);
+  const dcL = newBiquad('highpass', 24, 0.707);
+  const dcR = newBiquad('highpass', 24, 0.707);
 
   for (let i = 0; i < n; i++) {
-    let l = Number.isFinite(bufs.L[i]) ? dcL(bufs.L[i]) : 0;
-    let r = Number.isFinite(bufs.R[i]) ? dcR(bufs.R[i]) : 0;
+    let l = Number.isFinite(bufs.L[i]) ? stepBiquad(dcL, bufs.L[i]) : 0;
+    let r = Number.isFinite(bufs.R[i]) ? stepBiquad(dcR, bufs.R[i]) : 0;
     if (i < fadeIn) {
       const g = i / fadeIn;
       l *= g; r *= g;
@@ -2310,41 +2474,47 @@ function masterAndInterleave(bufs, targetLufs = -14.0) {
   const ceiling = 0.85;
   const lookSamples = Math.floor(0.003 * SR);
   const relCoeff = Math.exp(-1 / (0.065 * SR));
-  const peakReq = new Float32Array(n);
 
-  for (let i = 0; i < n; i++) {
-    const pk = Math.max(Math.abs(bufs.L[i]), Math.abs(bufs.R[i])) * gain;
-    peakReq[i] = pk > ceiling ? ceiling / pk : 1.0;
-  }
-
-  const lookMin = new Float32Array(n);
-  let curMin = 1.0;
-  for (let i = n - 1; i >= 0; i--) {
-    const winEnd = Math.min(n - 1, i + lookSamples);
-    if (peakReq[i] < curMin) {
-      curMin = peakReq[i];
-    } else if (curMin < 1.0 && winEnd < n - 1 && peakReq[winEnd + 1] <= curMin + 1e-6) {
-      let m = 1.0;
-      for (let j = i; j <= winEnd; j++) if (peakReq[j] < m) m = peakReq[j];
-      curMin = m;
-    }
-    lookMin[i] = curMin;
-  }
+  // Streaming O(n) monotonic deque for sliding-window minimum over [i, i + lookSamples] (~1 KB RAM)
+  const cap = lookSamples + 4;
+  const dqIdx = new Int32Array(cap);
+  const dqVal = new Float32Array(cap);
+  let head = 0, tail = 0;
 
   const interleaved = new Float32Array(n * 2);
   let limEnv = 1.0;
-  for (let i = 0; i < n; i++) {
-    const targetG = lookMin[i];
-    if (targetG < limEnv) {
-      limEnv += 0.35 * (targetG - limEnv);
-    } else {
-      limEnv = targetG + relCoeff * (limEnv - targetG);
+  const totalIter = n + lookSamples;
+  for (let t = 0; t < totalIter; t++) {
+    if (t < n) {
+      const pk = Math.max(Math.abs(bufs.L[t]), Math.abs(bufs.R[t])) * gain;
+      const req = pk > ceiling ? ceiling / pk : 1.0;
+      while (head !== tail) {
+        const back = tail === 0 ? cap - 1 : tail - 1;
+        if (dqVal[back] >= req) tail = back;
+        else break;
+      }
+      dqIdx[tail] = t;
+      dqVal[tail] = req;
+      tail = tail + 1 === cap ? 0 : tail + 1;
     }
-    const gTot = gain * limEnv;
-    const outL = bufs.L[i] * gTot;
-    const outR = bufs.R[i] * gTot;
-    interleaved[i * 2]     = Math.abs(outL) > 0.87 ? Math.sign(outL) * (0.87 + 0.06 * Math.tanh((Math.abs(outL) - 0.87) * 12)) : outL;
-    interleaved[i * 2 + 1] = Math.abs(outR) > 0.87 ? Math.sign(outR) * (0.87 + 0.06 * Math.tanh((Math.abs(outR) - 0.87) * 12)) : outR;
+
+    const i = t - lookSamples;
+    if (i >= 0) {
+      while (head !== tail && dqIdx[head] < i) {
+        head = head + 1 === cap ? 0 : head + 1;
+      }
+      const targetG = dqVal[head];
+      if (targetG < limEnv) {
+        limEnv += 0.35 * (targetG - limEnv);
+      } else {
+        limEnv = targetG + relCoeff * (limEnv - targetG);
+      }
+      const gTot = gain * limEnv;
+      const outL = bufs.L[i] * gTot;
+      const outR = bufs.R[i] * gTot;
+      interleaved[i * 2]     = Math.abs(outL) > 0.87 ? Math.sign(outL) * (0.87 + 0.06 * Math.tanh((Math.abs(outL) - 0.87) * 12)) : outL;
+      interleaved[i * 2 + 1] = Math.abs(outR) > 0.87 ? Math.sign(outR) * (0.87 + 0.06 * Math.tanh((Math.abs(outR) - 0.87) * 12)) : outR;
+    }
   }
   return interleaved;
 }
@@ -2407,6 +2577,7 @@ function getBarHarmony(style, section, rootMidi, scaleName, barInSec, secLen) {
     const nRoot = extScaleNote(rootMidi, next.hm ? 'harmonicMinor' : 'minor', next.deg, 0);
     return {
       deg: item.deg,
+      cRoot,
       bassMidi: cRoot - 12,
       nextBassMidi: nRoot - 12,
       chordNotes: voiceLeadChord(buildQualityChord(cRoot, item.q), rootMidi + 8, 55, 76),
@@ -2474,7 +2645,10 @@ function getBarHarmony(style, section, rootMidi, scaleName, barInSec, secLen) {
     while (chordRoot > guitarFloor + 9) chordRoot -= 12;
     while (chordRoot < guitarFloor) chordRoot += 12;
   }
-  const minorDegs = scaleName === 'major' ? (deg === 1 || deg === 2 || deg === 5) : (deg === 0 || deg === 3 || deg === 4);
+  const minorDegs =
+    scaleName === 'major'    ? (deg === 1 || deg === 2 || deg === 5) :
+    scaleName === 'phrygian' ? (deg === 0 || deg === 3 || deg === 4 || deg === 6) :
+                               (deg === 0 || deg === 3 || deg === 4);
 
   const cNotes = isGuitarHeavy
     ? buildQualityChord(chordRoot, 'dyad')
@@ -2675,9 +2849,14 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
   const stepSec = beatSec / 4;
   const tailSec = track.style === 'classical' ? 3.2 : 2.4;
   const totalSec = totalBars * 4 * beatSec + tailSec;
-  const bufs = createTrackBuffers(Math.ceil(totalSec * SR));
-
   const st = track.style;
+  const bufs = createTrackBuffers(Math.ceil(totalSec * SR), {
+    gtr: st === 'rock' || st === 'metal',
+    ac: st === 'country' || st === 'folk' || st === 'latin' || st === 'pop' || st === 'rock',
+    str: st === 'classical' || st === 'country',
+    sc: st === 'edm' || st === 'house' || st === 'pop',
+    del: st !== 'classical',
+  });
   const isAcoustic = st === 'rock' || st === 'country' || st === 'latin' || st === 'jazz' || st === 'classical' || st === 'folk' || st === 'metal';
 
   const stepTime = (bar, step, jitterMs = 0) => {
@@ -2724,7 +2903,7 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
 
     // EDM / Pop transition riser before drop (EDM ends cleanly at beat 4 silence s=12!)
     if ((st === 'edm' || st === 'pop') && isBridge && barInSec === secLen - 2) {
-      addRiser(bufs, stepTime(b, 0), beatSec * (st === 'edm' ? 7.0 : 7.8), st === 'edm' ? 0.28 : 0.14, rand, 0, 0.24);
+      addRiser(bufs, stepTime(b, 0), beatSec * (st === 'edm' ? 7.0 : 7.8), st === 'edm' ? 0.28 : 0.14, rand, 0.24);
     }
 
     // 1. DRUMS & PERCUSSION

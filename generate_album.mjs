@@ -27,18 +27,23 @@ const DEFAULT_JOBS = Math.max(1, Math.min(4, os.cpus().length || 2));
 
 function printHelp() {
   const formatLines = Object.values(FORMATS)
-    .map((f) => `  ${f.id.padEnd(6)} ${f.label.padEnd(18)} ${f.description}`)
+    .map((f) => `  ${f.id.padEnd(6)} ${f.label.padEnd(24)} ${f.description}`)
     .join('\n');
 
   console.log(`Usage: node generate_album.mjs [options]
 
 Options:
-  -f, --format <name>   Output format: mp3, flac, opus, wav, all, or comma-separated (default: mp3)
-  -j, --jobs <n>        Concurrent ffmpeg encodes (default: ${DEFAULT_JOBS})
-  -o, --out <dir>       Custom output album directory
-  -s, --seed <n>        Variation seed (non-negative integer, default: 1337)
-      --regen-cover     Force-regenerate cover.jpg even if it already exists
-  -h, --help            Show this help message and exit
+  -f, --format <name>     Output format: mp3, flac, opus, wav, all, or comma-separated (default: mp3)
+  -j, --jobs <n>          Concurrent ffmpeg encodes (default: ${DEFAULT_JOBS})
+  -o, --out <dir>         Custom output album directory
+  -s, --seed <n>          Variation seed (non-negative integer, default: 1337)
+      --album <name>      Custom album tag (default: "${ALBUM_META.album}")
+      --artist <name>     Custom artist tag (default: "${ALBUM_META.artist}")
+      --album-artist <s>  Custom album artist tag (default: "${ALBUM_META.albumArtist}")
+      --year <year>       Custom year/date tag (default: "${ALBUM_META.year}")
+      --loudnorm          Enable optional FFmpeg single-pass loudnorm filter (pure-JS BS.1770 runs by default)
+      --regen-cover       Force-regenerate cover.jpg even if it already exists
+  -h, --help              Show this help message and exit
 
 Available formats:
 ${formatLines}
@@ -83,6 +88,11 @@ function parseArgs(argv) {
   let outDir = null;
   let seed = 1337;
   let regenCover = false;
+  let loudnorm = false;
+  let album = ALBUM_META.album;
+  let artist = ALBUM_META.artist;
+  let albumArtist = ALBUM_META.albumArtist;
+  let year = ALBUM_META.year;
   let help = false;
 
   const takeValue = (flag, idx) => {
@@ -115,10 +125,13 @@ function parseArgs(argv) {
       help = true;
     } else if (arg === '--regen-cover') {
       regenCover = true;
+    } else if (arg === '--loudnorm') {
+      loudnorm = true;
     } else if (arg === '-f' || arg === '--format') {
       formatSpec = takeValue(arg, i++);
     } else if (arg.startsWith('--format=')) {
       formatSpec = arg.slice('--format='.length);
+      if (!formatSpec) throw new Error('Missing value for --format.');
     } else if (arg === '-j' || arg === '--jobs') {
       jobs = parsePositiveInt(arg, takeValue(arg, i++));
     } else if (arg.startsWith('--jobs=')) {
@@ -132,12 +145,37 @@ function parseArgs(argv) {
       seed = parseSeed(arg, takeValue(arg, i++));
     } else if (arg.startsWith('--seed=')) {
       seed = parseSeed('--seed', arg.slice('--seed='.length));
+    } else if (arg === '--album') {
+      album = takeValue(arg, i++);
+    } else if (arg.startsWith('--album=')) {
+      album = arg.slice('--album='.length) || ALBUM_META.album;
+    } else if (arg === '--artist') {
+      artist = takeValue(arg, i++);
+    } else if (arg.startsWith('--artist=')) {
+      artist = arg.slice('--artist='.length) || ALBUM_META.artist;
+    } else if (arg === '--album-artist') {
+      albumArtist = takeValue(arg, i++);
+    } else if (arg.startsWith('--album-artist=')) {
+      albumArtist = arg.slice('--album-artist='.length) || ALBUM_META.albumArtist;
+    } else if (arg === '--year') {
+      year = takeValue(arg, i++);
+    } else if (arg.startsWith('--year=')) {
+      year = arg.slice('--year='.length) || ALBUM_META.year;
     } else {
       throw new Error(`Unknown option: ${arg}. Run with --help to see supported options.`);
     }
   }
 
-  return { formats: parseFormats(formatSpec), jobs, outDir, seed, regenCover, help };
+  return {
+    formats: parseFormats(formatSpec),
+    jobs,
+    outDir,
+    seed,
+    regenCover,
+    loudnorm,
+    albumMeta: { ...ALBUM_META, album, artist, albumArtist, year },
+    help,
+  };
 }
 
 // ============================================================================
@@ -153,13 +191,28 @@ function cleanupTempFiles() {
   activeTempFiles.clear();
 }
 
+function makeTmpPath(targetPath, ext) {
+  return `${targetPath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}.${ext}`;
+}
+
+let exiting = false;
+process.on('exit', cleanupTempFiles);
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
+    if (exiting) return;
+    exiting = true;
+    const code = sig === 'SIGINT' ? 130 : 143;
+    if (activeChildren.size === 0) {
+      cleanupTempFiles();
+      process.exit(code);
+    }
     for (const proc of activeChildren) {
       try { proc.kill('SIGTERM'); } catch {}
     }
-    cleanupTempFiles();
-    process.exit(sig === 'SIGINT' ? 130 : 143);
+    setTimeout(() => {
+      cleanupTempFiles();
+      process.exit(code);
+    }, 200).unref();
   });
 }
 
@@ -192,26 +245,23 @@ async function getWasmCore(projectRoot) {
   return wasmCorePromise;
 }
 
+function hasVendorCore(projectRoot) {
+  const corePath = path.join(projectRoot, 'vendor', 'ffmpeg', 'ffmpeg-core.js');
+  const wasmPath = path.join(projectRoot, 'vendor', 'ffmpeg', 'ffmpeg-core.wasm');
+  return fs.existsSync(corePath) && fs.existsSync(wasmPath);
+}
+
 function ensureFfmpegBackend(projectRoot) {
   return new Promise((resolve, reject) => {
-    const proc = spawn('ffmpeg', ['-version'], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const proc = spawn('ffmpeg', ['-version'], { stdio: 'ignore' });
     proc.on('error', () => {
-      const corePath = path.join(projectRoot, 'vendor', 'ffmpeg', 'ffmpeg-core.js');
-      const wasmPath = path.join(projectRoot, 'vendor', 'ffmpeg', 'ffmpeg-core.wasm');
-      if (fs.existsSync(corePath) && fs.existsSync(wasmPath)) {
-        resolve('wasm');
-      } else {
-        reject(new Error('ffmpeg is required on PATH and vendored vendor/ffmpeg/ffmpeg-core.js was not found.'));
-      }
+      if (hasVendorCore(projectRoot)) resolve('wasm');
+      else reject(new Error('ffmpeg is required on PATH and vendored vendor/ffmpeg/ffmpeg-core.js was not found.'));
     });
     proc.on('close', (code) => {
       if (code === 0) resolve('native');
-      else {
-        const corePath = path.join(projectRoot, 'vendor', 'ffmpeg', 'ffmpeg-core.js');
-        const wasmPath = path.join(projectRoot, 'vendor', 'ffmpeg', 'ffmpeg-core.wasm');
-        if (fs.existsSync(corePath) && fs.existsSync(wasmPath)) resolve('wasm');
-        else reject(new Error(`ffmpeg check failed with code ${code}.`));
-      }
+      else if (hasVendorCore(projectRoot)) resolve('wasm');
+      else reject(new Error(`ffmpeg check failed with code ${code}.`));
     });
   });
 }
@@ -221,22 +271,32 @@ function runFfmpegWithInput(args, bufferOrView) {
     const proc = spawn('ffmpeg', args, { stdio: ['pipe', 'ignore', 'pipe'] });
     activeChildren.add(proc);
     let stderr = '';
+    let settled = false;
+    const finish = (fn) => {
+      if (settled) return;
+      settled = true;
+      activeChildren.delete(proc);
+      fn();
+    };
     proc.stderr.on('data', (d) => { stderr += d.toString(); });
     proc.on('error', (err) => {
-      activeChildren.delete(proc);
-      reject(new Error(`Failed to start ffmpeg: ${err.message}`));
+      finish(() => reject(new Error(`Failed to start ffmpeg: ${err.message}`)));
     });
     let streamClosed = false;
     proc.stdin.on('error', (err) => {
       streamClosed = true;
-      if (err.code !== 'EPIPE') reject(err);
+      if (err.code !== 'EPIPE') {
+        try { proc.kill('SIGTERM'); } catch {}
+        finish(() => reject(err));
+      }
     });
     proc.stdin.on('close', () => { streamClosed = true; });
 
     proc.on('close', (code) => {
-      activeChildren.delete(proc);
-      if (code === 0) resolve();
-      else reject(new Error(`ffmpeg exited with code ${code}:\n${stderr.trim()}`));
+      finish(() => {
+        if (code === 0) resolve();
+        else reject(new Error(`ffmpeg exited with code ${code}:\n${stderr.trim()}`));
+      });
     });
 
     const bytes = Buffer.isBuffer(bufferOrView)
@@ -293,12 +353,12 @@ async function runFfmpegWasmAtomic(projectRoot, buildArgs, outPath, tmpPath, buf
         core.setTimeout(-1);
         core.exec(...args);
         const ret = core.ret;
-        core.reset();
         if (ret !== 0) {
           throw new Error(`ffmpeg-wasm exited with code ${ret}:\n${core._recentLogs.slice(-10).join('\n')}`);
         }
         return core.FS.readFile(memOut);
       } finally {
+        try { core.reset(); } catch {}
         try { core.FS.unlink(memOut); } catch {}
         try { core.FS.unlink(memIn); } catch {}
         if (memCover) { try { core.FS.unlink(memCover); } catch {} }
@@ -313,7 +373,6 @@ async function runFfmpegWasmAtomic(projectRoot, buildArgs, outPath, tmpPath, buf
 }
 
 async function generateCoverArt(coverPath, backend, projectRoot) {
-  const rgb = renderCoverPixels(3);
   if (backend === 'wasm') {
     const repoCover = path.join(projectRoot, ALBUM_META.artist, `${ALBUM_META.album} (${ALBUM_META.year})`, 'cover.jpg');
     if (fs.existsSync(coverPath)) {
@@ -327,6 +386,7 @@ async function generateCoverArt(coverPath, backend, projectRoot) {
     }
     throw new Error('Generating cover.jpg from pixels requires native ffmpeg on PATH (vendored WASM core lacks MJPEG encode support).');
   }
+  const rgb = renderCoverPixels(3);
   await runFfmpegAtomic(
     (tmpPath) => [
       '-y', '-hide_banner', '-loglevel', 'error',
@@ -334,12 +394,12 @@ async function generateCoverArt(coverPath, backend, projectRoot) {
       '-frames:v', '1', '-q:v', '2', tmpPath,
     ],
     coverPath,
-    `${coverPath}.tmp.jpg`,
+    makeTmpPath(coverPath, 'jpg'),
     rgb
   );
 }
 
-async function encodeTrack(track, pcmFloat32, coverPath, outPath, format, backend, projectRoot) {
+async function encodeTrack(track, pcmFloat32, coverPath, outPath, format, backend, projectRoot, albumMeta, loudnorm) {
   if (backend === 'wasm') {
     const wasmFormat = format.id === 'opus'
       ? { ...format, codecArgs: ['-c:a', 'opus', '-strict', '-2', '-b:a', '128k'] }
@@ -351,10 +411,11 @@ async function encodeTrack(track, pcmFloat32, coverPath, outPath, format, backen
           inputPath: inName,
           coverInputPath: covName,
           outputPath: outName,
-          albumMeta: ALBUM_META,
+          albumMeta,
+          loudnorm,
         }),
       outPath,
-      `${outPath}.tmp.${format.ext}`,
+      makeTmpPath(outPath, format.ext),
       pcmFloat32,
       format.embedCover ? coverPath : null
     );
@@ -366,10 +427,11 @@ async function encodeTrack(track, pcmFloat32, coverPath, outPath, format, backen
       inputPath: 'pipe:0',
       coverInputPath: coverPath,
       outputPath: targetPath,
-      albumMeta: ALBUM_META,
+      albumMeta,
+      loudnorm,
     });
 
-  await runFfmpegAtomic(buildArgs, outPath, `${outPath}.tmp.${format.ext}`, pcmFloat32);
+  await runFfmpegAtomic(buildArgs, outPath, makeTmpPath(outPath, format.ext), pcmFloat32);
 }
 
 function createSemaphore(limit) {
@@ -393,7 +455,7 @@ function createSemaphore(limit) {
 // MAIN ENTRYPOINT
 // ============================================================================
 async function main() {
-  const { formats, jobs, outDir, seed, regenCover, help } = parseArgs(process.argv.slice(2));
+  const { formats, jobs, outDir, seed, regenCover, loudnorm, albumMeta, help } = parseArgs(process.argv.slice(2));
   if (help) {
     printHelp();
     return;
@@ -402,7 +464,7 @@ async function main() {
   const projectRoot = path.dirname(fileURLToPath(import.meta.url));
   const ffmpegBackend = await ensureFfmpegBackend(projectRoot);
 
-  const defaultAlbumDir = path.join(projectRoot, ALBUM_META.artist, `${ALBUM_META.album} (${ALBUM_META.year})`);
+  const defaultAlbumDir = path.join(projectRoot, albumMeta.artist, `${albumMeta.album} (${albumMeta.year})`);
   const albumDir = outDir ? path.resolve(outDir) : defaultAlbumDir;
   const coverPath = path.join(albumDir, 'cover.jpg');
   const plexIgnorePath = path.join(projectRoot, '.plexignore');
@@ -410,16 +472,20 @@ async function main() {
   fs.mkdirSync(albumDir, { recursive: true });
   const formatSummary = formats.map((f) => `${f.label} (${f.id})`).join(', ');
   const backendLabel = ffmpegBackend === 'wasm' ? 'FFmpeg WASM (vendored fallback)' : 'native ffmpeg';
-  console.log(`Formats: ${formatSummary} | Jobs: ${jobs} | Seed: ${seed} | Encoder: ${backendLabel}`);
+  console.log(`Formats: ${formatSummary} | Jobs: ${jobs} | Seed: ${seed} | Encoder: ${backendLabel}${loudnorm ? ' | loudnorm: on' : ''}`);
 
-  // 1. Create .plexignore when writing inside the repository root
+  // 1. Create .plexignore when writing inside the repository root (preserve user customizations)
   const resolvedRoot = path.resolve(projectRoot);
-  if (albumDir === resolvedRoot || albumDir.startsWith(resolvedRoot + path.sep)) {
+  if ((albumDir === resolvedRoot || albumDir.startsWith(resolvedRoot + path.sep)) && !fs.existsSync(plexIgnorePath)) {
     const plexIgnoreContent = [
       '# Ignore generator scripts, web app, docs, and temporary files',
       'generate_album.mjs',
       'album_core.mjs',
       'index.html',
+      'vendor/',
+      '*.wasm',
+      '*.md',
+      'LICENSE',
       '*.mjs',
       '*.js',
       '*.html',
@@ -449,8 +515,10 @@ async function main() {
   const startAll = Date.now();
   const totalTasks = TRACKS.length * formats.length;
   const countWidth = String(totalTasks).length;
-  const trackConcurrency = Math.min(TRACKS.length, Math.max(1, Math.ceil(jobs / formats.length)));
-  const withEncodeSlot = createSemaphore(jobs);
+  const trackConcurrency = ffmpegBackend === 'wasm'
+    ? 1
+    : Math.min(TRACKS.length, Math.max(1, Math.ceil(jobs / formats.length)));
+  const withEncodeSlot = createSemaphore(ffmpegBackend === 'wasm' ? 1 : jobs);
   let nextTrackIdx = 0;
   let completedTasks = 0;
 
@@ -468,7 +536,7 @@ async function main() {
             const fileName = `${tr.disc}-${numStr} - ${tr.title}.${format.ext}`;
             const outPath = path.join(albumDir, fileName);
             const t0 = Date.now();
-            await encodeTrack(tr, samples, coverPath, outPath, format, ffmpegBackend, projectRoot);
+            await encodeTrack(tr, samples, coverPath, outPath, format, ffmpegBackend, projectRoot, albumMeta, loudnorm);
             const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
             const done = ++completedTasks;
             console.log(
