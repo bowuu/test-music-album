@@ -91,6 +91,34 @@ function mulberry32(seed) {
   };
 }
 
+function hashTrackSeed(baseSeed, trackIdx) {
+  let h = ((baseSeed >>> 0) ^ Math.imul((trackIdx + 1) >>> 0, 0x9e3779b1)) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0;
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+export function sanitizePathPart(s, fallback = 'untitled') {
+  let clean = String(s ?? '')
+    .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
+    .replace(/^[.\s]+|[.\s]+$/g, '');
+  if (clean.length > 180) {
+    clean = clean.slice(0, 180).replace(/[.\s]+$/g, '');
+  }
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(clean)) {
+    clean = `_${clean}`;
+  }
+  return clean || fallback;
+}
+
+export function parseSeedInput(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const n = Number(trimmed);
+  if (!Number.isSafeInteger(n) || n < 0 || n > 4294967295) return null;
+  return n >>> 0;
+}
+
 const midiToFreq = (m) => 440 * Math.pow(2, (m - 69) / 12);
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
@@ -318,7 +346,17 @@ export function buildId3v23Tag(track, albumMeta = ALBUM_META, coverJpegBytes = n
   pushText('TPE1', albumMeta.artist);
   pushText('TPE2', albumMeta.albumArtist);
   pushText('TALB', albumMeta.album);
-  pushText('TYER', albumMeta.year);
+  const yearStr = String(albumMeta.year ?? '').trim();
+  const fullDateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(yearStr);
+  if (fullDateMatch) {
+    pushText('TYER', fullDateMatch[1]);
+    pushText('TDAT', `${fullDateMatch[3]}${fullDateMatch[2]}`);
+  } else if (/^\d{4}$/.test(yearStr)) {
+    pushText('TYER', yearStr);
+  } else {
+    const yearMatch = /\b(\d{4})\b/.exec(yearStr);
+    if (yearMatch) pushText('TYER', yearMatch[1]);
+  }
   pushText('TCON', track.genre);
   pushText('TRCK', `${track.num}/${albumMeta.tracksPerDisc}`);
   pushText('TPOS', `${track.disc}/${albumMeta.totalDiscs}`);
@@ -794,14 +832,22 @@ function biquadCoeffs(type, fc, q = 0.707, gainDb = 0) {
 
 function newBiquad(type, fc, q = 0.707, gainDb = 0) {
   const c = biquadCoeffs(type, fc, q, gainDb);
-  return { b0: c.b0, b1: c.b1, b2: c.b2, a1: c.a1, a2: c.a2, x1: 0, x2: 0, y1: 0, y2: 0 };
+  return { b0: c.b0, b1: c.b1, b2: c.b2, a1: c.a1, a2: c.a2, z1: 0, z2: 0 };
 }
 
 function stepBiquad(s, x) {
-  const y = s.b0 * x + s.b1 * s.x1 + s.b2 * s.x2 - s.a1 * s.y1 - s.a2 * s.y2;
-  s.x2 = s.x1; s.x1 = x;
-  s.y2 = s.y1; s.y1 = y;
+  const y = s.b0 * x + s.z1;
+  s.z1 = s.b1 * x - s.a1 * y + s.z2;
+  s.z2 = s.b2 * x - s.a2 * y;
   return y;
+}
+
+function fastTanh(x) {
+  if (x >= 4.0) return 1.0;
+  if (x <= -4.0) return -1.0;
+  const x2 = x * x;
+  return (x * (135135 + x2 * (17325 + x2 * (378 + x2)))) /
+    (135135 + x2 * (62370 + x2 * (3150 + x2 * 28)));
 }
 
 function createTrackBuffers(totalSamples, buses = {}) {
@@ -1075,13 +1121,13 @@ function addCymbal(bufs, start, amp, style = 'hatClosed', rand, pan = 0.15, revS
 
   // High-frequency inharmonic bronze shimmer cluster (band-limited sines avoid Nyquist square aliasing!)
   const freqs =
-    style === 'crash'      ? [2380, 3140, 4190, 5620, 7480, 9310] :
-    style === 'jazzRide'   ? [2840, 3760, 4890, 6310, 8140] :
-    style === 'tambourine' ? [4200, 5850, 7900, 9800] :
-                             [3650, 4920, 6480, 8390, 9650];
+    style === 'crash'      ? [2380, 3140, 4190, 5820, 8480, 11680] :
+    style === 'jazzRide'   ? [2840, 3760, 4890, 6820, 9640, 12100] :
+    style === 'tambourine' ? [4200, 5850, 7900, 10400, 12800] :
+                             [3650, 4920, 6480, 8890, 11420, 13450];
 
   const hp = newBiquad('highpass', style === 'crash' ? 1950 : style === 'jazzRide' ? 1750 : style === 'tambourine' ? 3800 : style === 'shaker' ? 3600 : 5000, 0.707);
-  const lp = newBiquad('lowpass', style === 'jazzRide' ? 9200 : style === 'shaker' ? 8400 : 12200, 0.707);
+  const lp = newBiquad('lowpass', style === 'jazzRide' ? 12500 : style === 'shaker' ? 11500 : 15200, 0.707);
   const fLen = freqs.length;
   for (let k = 0; k < fLen; k++) {
     const a0 = rand() * Math.PI * 2;
@@ -1407,7 +1453,14 @@ function addGuitarNote(bufs, start, durSec, freq, amp, rand, pan = 0, style = 'a
   }
 
   const ring = new Float32Array(N);
-  for (let i = 0; i < N; i++) ring[i] = seedEx(i);
+  let dcSum = 0;
+  for (let i = 0; i < N; i++) {
+    const v = seedEx(i);
+    ring[i] = v;
+    dcSum += v;
+  }
+  const dcMean = dcSum / N;
+  for (let i = 0; i < N; i++) ring[i] -= dcMean;
   let idx = 0, nextIdx = N > 1 ? 1 : 0;
   let apPrevIn = 0, apPrevOut = 0, dispPrevIn = 0, dispPrevOut = 0, palmEnv = 1.0;
 
@@ -1586,35 +1639,42 @@ function addPianoNote(bufs, start, durSec, freq, amp, pan = 0, style = 'grand', 
   let hammerLp = 0;
   let active = pCount;
   const relSamples = Math.min(1200, Math.floor(n * 0.35));
+  const w1c = _pW1c, w1s = _pW1s, re1Arr = _pRe1, im1Arr = _pIm1;
+  const w2c = _pW2c, w2s = _pW2s, re2Arr = _pRe2, im2Arr = _pIm2;
+  const pAmp = _pAmp, pEnv = _pEnv, pDec = _pDec;
 
   for (let i = 0; i < n; i++) {
     const t = i / SR;
     const atk = Math.min(1, t / 0.003);
     const rel = i > n - relSamples ? (n - i) / Math.max(1, relSamples) : 1;
 
-    while (active > 1 && _pEnv[active - 1] < 0.0008) active--;
+    while (active > 1 && pEnv[active - 1] < 0.0008) active--;
 
     let sum = 0;
     for (let p = 0; p < active; p++) {
-      const re1 = _pRe1[p], im1 = _pIm1[p];
-      _pRe1[p] = re1 * _pW1c[p] - im1 * _pW1s[p];
-      _pIm1[p] = re1 * _pW1s[p] + im1 * _pW1c[p];
+      const re1 = re1Arr[p], im1 = im1Arr[p];
+      const cw1 = w1c[p], sw1 = w1s[p];
+      re1Arr[p] = re1 * cw1 - im1 * sw1;
+      const nIm1 = re1 * sw1 + im1 * cw1;
+      im1Arr[p] = nIm1;
 
-      const re2 = _pRe2[p], im2 = _pIm2[p];
-      _pRe2[p] = re2 * _pW2c[p] - im2 * _pW2s[p];
-      _pIm2[p] = re2 * _pW2s[p] + im2 * _pW2c[p];
+      const re2 = re2Arr[p], im2 = im2Arr[p];
+      const cw2 = w2c[p], sw2 = w2s[p];
+      re2Arr[p] = re2 * cw2 - im2 * sw2;
+      const nIm2 = re2 * sw2 + im2 * cw2;
+      im2Arr[p] = nIm2;
 
-      const e = _pEnv[p];
-      sum += (_pIm1[p] + _pIm2[p] * 0.72) * _pAmp[p] * e;
-      _pEnv[p] = e * _pDec[p];
+      const e = pEnv[p];
+      sum += (nIm1 + nIm2 * 0.72) * pAmp[p] * e;
+      pEnv[p] = e * pDec[p];
     }
 
-    if ((i & 255) === 255) {
+    if ((i & 2047) === 2047) {
       for (let p = 0; p < active; p++) {
-        const g1 = (3 - (_pRe1[p] * _pRe1[p] + _pIm1[p] * _pIm1[p])) * 0.5;
-        _pRe1[p] *= g1; _pIm1[p] *= g1;
-        const g2 = (3 - (_pRe2[p] * _pRe2[p] + _pIm2[p] * _pIm2[p])) * 0.5;
-        _pRe2[p] *= g2; _pIm2[p] *= g2;
+        const g1 = (3 - (re1Arr[p] * re1Arr[p] + im1Arr[p] * im1Arr[p])) * 0.5;
+        re1Arr[p] *= g1; im1Arr[p] *= g1;
+        const g2 = (3 - (re2Arr[p] * re2Arr[p] + im2Arr[p] * im2Arr[p])) * 0.5;
+        re2Arr[p] *= g2; im2Arr[p] *= g2;
       }
     }
 
@@ -1721,7 +1781,7 @@ function addStringNote(bufs, start, durSec, freq, amp, pan = 0, rand = null, sty
 
     const norm = 1 / vCount;
     // 2-pole gentle warm silk LP rolls off synthetic high harmonics while keeping bow attack articulate
-    const bowCut = clamp(0.08 + (freq / 2600) * 0.16 + expr * atk * (isSolo ? 0.19 : 0.14), 0.07, 0.38);
+    const bowCut = clamp(0.10 + (freq / 2400) * 0.18 + expr * atk * (isSolo ? 0.22 : 0.16), 0.08, 0.46);
     lp1L += bowCut * ((sumL * norm + rosin * vGainsL[0]) - lp1L);
     lp2L += bowCut * (lp1L - lp2L);
     lp1R += bowCut * ((sumR * norm + rosin * vGainsR[vCount - 1]) - lp1R);
@@ -2090,8 +2150,16 @@ function buildMinPhaseCabIR(isMetal) {
   return ir;
 }
 
-const CAB_IR_ROCK = buildMinPhaseCabIR(false);
-const CAB_IR_METAL = buildMinPhaseCabIR(true);
+let _cabIrRock = null;
+let _cabIrMetal = null;
+function getCabIR(isMetal) {
+  if (isMetal) {
+    if (!_cabIrMetal) _cabIrMetal = buildMinPhaseCabIR(true);
+    return _cabIrMetal;
+  }
+  if (!_cabIrRock) _cabIrRock = buildMinPhaseCabIR(false);
+  return _cabIrRock;
+}
 
 function processElectricGuitarBus(inL, inR, outL, outR, revL, revR, delL, delR, opts) {
   const { drive = 22, isMetal = false, isLead = false, revSend = 0.24, delSend = 0 } = opts;
@@ -2104,19 +2172,27 @@ function processElectricGuitarBus(inL, inR, outL, outR, revL, revR, delL, delR, 
   const asym1Off = Math.tanh(0.18);
   const asym2Off = Math.tanh(-0.14);
 
-  const makeChain = () => ({
-    hp: newBiquad('highpass', isMetal ? 66 : 72, 0.707),
-    tsMid: newBiquad('peaking', isLead ? 920 : 800, 0.90, isLead ? 4.2 : 4.4),
-    preLp: newBiquad('lowpass', 5200, 0.707),
-    interHp: newBiquad('highpass', isMetal ? 128 : 102, 0.707),
-    interLp: newBiquad('lowpass', 4600, 0.707),
-    cabLp: newBiquad('lowpass', isLead ? 4100 : isMetal ? 3750 : 3950, 0.707),
-    cabHp: newBiquad('highpass', 72, 0.707),
-  });
+  // Hoist DF2T scalar biquad coefficients for register-speed inner loop
+  const hp = biquadCoeffs('highpass', isMetal ? 66 : 72, 0.707);
+  const ts = biquadCoeffs('peaking', isLead ? 920 : 800, 0.90, isLead ? 4.2 : 4.4);
+  const preLp = biquadCoeffs('lowpass', 5200, 0.707);
+  const iHp = biquadCoeffs('highpass', isMetal ? 128 : 102, 0.707);
+  const iLp = biquadCoeffs('lowpass', 4600, 0.707);
+  const cLp = biquadCoeffs('lowpass', isLead ? 4100 : isMetal ? 3750 : 3950, 0.707);
+  const cHp = biquadCoeffs('highpass', 72, 0.707);
 
-  const cL = makeChain();
-  const cR = makeChain();
-  const cabIR = isMetal ? CAB_IR_METAL : CAB_IR_ROCK;
+  const hpB0 = hp.b0, hpB1 = hp.b1, hpB2 = hp.b2, hpA1 = hp.a1, hpA2 = hp.a2;
+  const tsB0 = ts.b0, tsB1 = ts.b1, tsB2 = ts.b2, tsA1 = ts.a1, tsA2 = ts.a2;
+  const plB0 = preLp.b0, plB1 = preLp.b1, plB2 = preLp.b2, plA1 = preLp.a1, plA2 = preLp.a2;
+  const ihB0 = iHp.b0, ihB1 = iHp.b1, ihB2 = iHp.b2, ihA1 = iHp.a1, ihA2 = iHp.a2;
+  const ilB0 = iLp.b0, ilB1 = iLp.b1, ilB2 = iLp.b2, ilA1 = iLp.a1, ilA2 = iLp.a2;
+  const clB0 = cLp.b0, clB1 = cLp.b1, clB2 = cLp.b2, clA1 = cLp.a1, clA2 = cLp.a2;
+  const chB0 = cHp.b0, chB1 = cHp.b1, chB2 = cHp.b2, chA1 = cHp.a1, chA2 = cHp.a2;
+
+  let lhp1 = 0, lhp2 = 0, lts1 = 0, lts2 = 0, lpl1 = 0, lpl2 = 0, lih1 = 0, lih2 = 0, lil1 = 0, lil2 = 0, lcl1 = 0, lcl2 = 0, lch1 = 0, lch2 = 0;
+  let rhp1 = 0, rhp2 = 0, rts1 = 0, rts2 = 0, rpl1 = 0, rpl2 = 0, rih1 = 0, rih2 = 0, ril1 = 0, ril2 = 0, rcl1 = 0, rcl2 = 0, rch1 = 0, rch2 = 0;
+
+  const cabIR = getCabIR(isMetal);
   const histL = new Float32Array(CAB_IR_LEN);
   const histR = new Float32Array(CAB_IR_LEN);
   let hPos = 0;
@@ -2127,6 +2203,8 @@ function processElectricGuitarBus(inL, inR, outL, outR, revL, revR, delL, delR, 
   let sustainEnv = 0;
   let gateEnv = 0;
   let tailLeft = 0;
+  const useRev = revSend > 0;
+  const useDel = delSend > 0 && delL !== null;
 
   const len = inL.length;
   for (let i = 0; i < len; ) {
@@ -2144,8 +2222,10 @@ function processElectricGuitarBus(inL, inR, outL, outR, revL, revR, delL, delR, 
     const rawR = inR[i] * inGain;
 
     // Stereo-linked detector preserves center image during gating & lead compression
-    const absMax = Math.max(Math.abs(rawL), Math.abs(rawR));
-    if (absMax > 0) tailLeft = 1024;
+    const aL = rawL < 0 ? -rawL : rawL;
+    const aR = rawR < 0 ? -rawR : rawR;
+    const absMax = aL > aR ? aL : aR;
+    if (absMax > 0) tailLeft = 2048;
     else if (tailLeft > 0) tailLeft--;
 
     gateEnv += (absMax > gateEnv ? 0.08 : 0.0009) * (absMax - gateEnv);
@@ -2158,136 +2238,246 @@ function processElectricGuitarBus(inL, inR, outL, outR, revL, revR, delL, delR, 
     }
 
     const driveMul = comp * gate;
-    const preL = stepBiquad(cL.preLp, stepBiquad(cL.tsMid, stepBiquad(cL.hp, rawL * driveMul)));
+
+    let x = rawL * driveMul;
+    let y = hpB0 * x + lhp1; lhp1 = hpB1 * x - hpA1 * y + lhp2; lhp2 = hpB2 * x - hpA2 * y; x = y;
+    y = tsB0 * x + lts1; lts1 = tsB1 * x - tsA1 * y + lts2; lts2 = tsB2 * x - tsA2 * y; x = y;
+    const preL = plB0 * x + lpl1; lpl1 = plB1 * x - plA1 * preL + lpl2; lpl2 = plB2 * x - plA2 * preL;
     const midL = 0.5 * (prevPreL + preL);
     prevPreL = preL;
-    const st1L = 0.5 * ((Math.tanh(midL * stage1Drive + 0.18) - asym1Off) + (Math.tanh(preL * stage1Drive + 0.18) - asym1Off));
-    const interL = stepBiquad(cL.interLp, stepBiquad(cL.interHp, st1L));
+    const st1L = 0.5 * ((fastTanh(midL * stage1Drive + 0.18) - asym1Off) + (fastTanh(preL * stage1Drive + 0.18) - asym1Off));
+    x = ihB0 * st1L + lih1; lih1 = ihB1 * st1L - ihA1 * x + lih2; lih2 = ihB2 * st1L - ihA2 * x;
+    const interL = ilB0 * x + lil1; lil1 = ilB1 * x - ilA1 * interL + lil2; lil2 = ilB2 * x - ilA2 * interL;
     const midInterL = 0.5 * (prevInterL + interL);
     prevInterL = interL;
     const satL = 0.5 * (
-      Math.tanh((Math.tanh(midInterL * stage2Drive - 0.14) - asym2Off) * stage3Drive) +
-      Math.tanh((Math.tanh(interL * stage2Drive - 0.14) - asym2Off) * stage3Drive)
+      fastTanh((fastTanh(midInterL * stage2Drive - 0.14) - asym2Off) * stage3Drive) +
+      fastTanh((fastTanh(interL * stage2Drive - 0.14) - asym2Off) * stage3Drive)
     );
 
-    const preR = stepBiquad(cR.preLp, stepBiquad(cR.tsMid, stepBiquad(cR.hp, rawR * driveMul)));
+    x = rawR * driveMul;
+    y = hpB0 * x + rhp1; rhp1 = hpB1 * x - hpA1 * y + rhp2; rhp2 = hpB2 * x - hpA2 * y; x = y;
+    y = tsB0 * x + rts1; rts1 = tsB1 * x - tsA1 * y + rts2; rts2 = tsB2 * x - tsA2 * y; x = y;
+    const preR = plB0 * x + rpl1; rpl1 = plB1 * x - plA1 * preR + rpl2; rpl2 = plB2 * x - plA2 * preR;
     const midR = 0.5 * (prevPreR + preR);
     prevPreR = preR;
-    const st1R = 0.5 * ((Math.tanh(midR * stage1Drive + 0.18) - asym1Off) + (Math.tanh(preR * stage1Drive + 0.18) - asym1Off));
-    const interR = stepBiquad(cR.interLp, stepBiquad(cR.interHp, st1R));
+    const st1R = 0.5 * ((fastTanh(midR * stage1Drive + 0.18) - asym1Off) + (fastTanh(preR * stage1Drive + 0.18) - asym1Off));
+    x = ihB0 * st1R + rih1; rih1 = ihB1 * st1R - ihA1 * x + rih2; rih2 = ihB2 * st1R - ihA2 * x;
+    const interR = ilB0 * x + ril1; ril1 = ilB1 * x - ilA1 * interR + ril2; ril2 = ilB2 * x - ilA2 * interR;
     const midInterR = 0.5 * (prevInterR + interR);
     prevInterR = interR;
     const satR = 0.5 * (
-      Math.tanh((Math.tanh(midInterR * stage2Drive - 0.14) - asym2Off) * stage3Drive) +
-      Math.tanh((Math.tanh(interR * stage2Drive - 0.14) - asym2Off) * stage3Drive)
+      fastTanh((fastTanh(midInterR * stage2Drive - 0.14) - asym2Off) * stage3Drive) +
+      fastTanh((fastTanh(interR * stage2Drive - 0.14) - asym2Off) * stage3Drive)
     );
 
-    // Real 48-tap 4x12 Cabinet Impulse Response FIR convolution
+    // Branchless split 48-tap 4x12 Cabinet Impulse Response FIR convolution
     histL[hPos] = satL;
     histR[hPos] = satR;
     let convL = 0, convR = 0;
-    let k = hPos;
-    for (let tap = 0; tap < CAB_IR_LEN; tap++) {
+    let tap = 0;
+    for (let k = hPos; k >= 0; k--, tap++) {
       const h = cabIR[tap];
       convL += histL[k] * h;
       convR += histR[k] * h;
-      if (--k < 0) k = CAB_IR_LEN - 1;
+    }
+    for (let k = CAB_IR_LEN - 1; k > hPos; k--, tap++) {
+      const h = cabIR[tap];
+      convL += histL[k] * h;
+      convR += histR[k] * h;
     }
     if (++hPos >= CAB_IR_LEN) hPos = 0;
 
-    const cabL = stepBiquad(cL.cabLp, stepBiquad(cL.cabHp, convL)) * outGain;
-    const cabR = stepBiquad(cR.cabLp, stepBiquad(cR.cabHp, convR)) * outGain;
+    y = chB0 * convL + lch1; lch1 = chB1 * convL - chA1 * y + lch2; lch2 = chB2 * convL - chA2 * y;
+    const rawCabL = clB0 * y + lcl1; lcl1 = clB1 * y - clA1 * rawCabL + lcl2; lcl2 = clB2 * y - clA2 * rawCabL;
+    const cabL = rawCabL * outGain;
+    y = chB0 * convR + rch1; rch1 = chB1 * convR - chA1 * y + rch2; rch2 = chB2 * convR - chA2 * y;
+    const rawCabR = clB0 * y + rcl1; rcl1 = clB1 * y - clA1 * rawCabR + rcl2; rcl2 = clB2 * y - clA2 * rawCabR;
+    const cabR = rawCabR * outGain;
 
     outL[i] += cabL;
     outR[i] += cabR;
-    if (revSend > 0) { revL[i] += cabL * revSend; revR[i] += cabR * revSend; }
-    if (delSend > 0 && delL) { delL[i] += cabL * delSend; delR[i] += cabR * delSend; }
+    if (useRev) { revL[i] += cabL * revSend; revR[i] += cabR * revSend; }
+    if (useDel) { delL[i] += cabL * delSend; delR[i] += cabR * delSend; }
     i++;
   }
 }
 
 function processAcousticBodyBus(bufs, revSend = 0.20, stereoWiden = true) {
-  const mk = () => ({
-    hp: newBiquad('highpass', 72, 0.707),
-    air: newBiquad('bandpass', 106, 1.4),
-    top: newBiquad('bandpass', 222, 1.4),
-    warm: newBiquad('peaking', 410, 1.2, 1.6),
-    shine: newBiquad('highshelf', 3800, 0.707, 1.6),
-    lp: newBiquad('lowpass', 8600, 0.707),
-  });
-  const bL = mk(), bR = mk();
+  const hp = biquadCoeffs('highpass', 72, 0.707);
+  const air = biquadCoeffs('bandpass', 106, 1.4);
+  const top = biquadCoeffs('bandpass', 222, 1.4);
+  const warm = biquadCoeffs('peaking', 410, 1.2, 1.6);
+  const shine = biquadCoeffs('highshelf', 3800, 0.707, 2.4);
+  const lp = biquadCoeffs('lowpass', 9800, 0.707);
+
+  const hpB0 = hp.b0, hpB1 = hp.b1, hpB2 = hp.b2, hpA1 = hp.a1, hpA2 = hp.a2;
+  const arB0 = air.b0, arB1 = air.b1, arB2 = air.b2, arA1 = air.a1, arA2 = air.a2;
+  const tpB0 = top.b0, tpB1 = top.b1, tpB2 = top.b2, tpA1 = top.a1, tpA2 = top.a2;
+  const wmB0 = warm.b0, wmB1 = warm.b1, wmB2 = warm.b2, wmA1 = warm.a1, wmA2 = warm.a2;
+  const shB0 = shine.b0, shB1 = shine.b1, shB2 = shine.b2, shA1 = shine.a1, shA2 = shine.a2;
+  const lpB0 = lp.b0, lpB1 = lp.b1, lpB2 = lp.b2, lpA1 = lp.a1, lpA2 = lp.a2;
+
+  let lhp1 = 0, lhp2 = 0, lar1 = 0, lar2 = 0, ltp1 = 0, ltp2 = 0, lwm1 = 0, lwm2 = 0, lsh1 = 0, lsh2 = 0, llp1 = 0, llp2 = 0;
+  let rhp1 = 0, rhp2 = 0, rar1 = 0, rar2 = 0, rtp1 = 0, rtp2 = 0, rwm1 = 0, rwm2 = 0, rsh1 = 0, rsh2 = 0, rlp1 = 0, rlp2 = 0;
+
+  const acL = bufs.acL, acR = bufs.acR, outL = bufs.L, outR = bufs.R, revL = bufs.revL, revR = bufs.revR;
   const haasN = 420; // ~9.5ms neck/body stereo mic offset
   const haasRing = new Float32Array(haasN);
   let hIdx = 0;
+  let tailLeft = 0;
+  const w = stereoWiden ? 0.16 : 0.04;
+  const useRev = revSend > 0;
+  const len = bufs.len;
 
-  for (let i = 0; i < bufs.len; i++) {
-    const xL = stepBiquad(bL.hp, bufs.acL[i]);
-    const xR = stepBiquad(bR.hp, bufs.acR[i]);
-    const yL = stepBiquad(bL.lp, stepBiquad(bL.shine, stepBiquad(bL.warm, xL * 0.80 + stepBiquad(bL.air, xL) * 0.22 + stepBiquad(bL.top, xL) * 0.16)));
-    const yR = stepBiquad(bR.lp, stepBiquad(bR.shine, stepBiquad(bR.warm, xR * 0.80 + stepBiquad(bR.air, xR) * 0.22 + stepBiquad(bR.top, xR) * 0.16)));
+  for (let i = 0; i < len; ) {
+    if (tailLeft <= 0 && (i & 63) === 0) {
+      const end = Math.min(len, i + 64);
+      let any = false;
+      for (let j = i; j < end; j++) {
+        if (acL[j] !== 0 || acR[j] !== 0) { any = true; break; }
+      }
+      if (!any) { i = end; continue; }
+    }
+
+    const inL = acL[i];
+    const inR = acR[i];
+    if (inL !== 0 || inR !== 0) tailLeft = 2048;
+    else if (tailLeft > 0) tailLeft--;
+
+    const xL = hpB0 * inL + lhp1; lhp1 = hpB1 * inL - hpA1 * xL + lhp2; lhp2 = hpB2 * inL - hpA2 * xL;
+    const xR = hpB0 * inR + rhp1; rhp1 = hpB1 * inR - hpA1 * xR + rhp2; rhp2 = hpB2 * inR - hpA2 * xR;
+
+    const aL = arB0 * xL + lar1; lar1 = arB1 * xL - arA1 * aL + lar2; lar2 = arB2 * xL - arA2 * aL;
+    const tL = tpB0 * xL + ltp1; ltp1 = tpB1 * xL - tpA1 * tL + ltp2; ltp2 = tpB2 * xL - tpA2 * tL;
+    const bL = xL * 0.80 + aL * 0.22 + tL * 0.16;
+    const wL = wmB0 * bL + lwm1; lwm1 = wmB1 * bL - wmA1 * wL + lwm2; lwm2 = wmB2 * bL - wmA2 * wL;
+    const sL = shB0 * wL + lsh1; lsh1 = shB1 * wL - shA1 * sL + lsh2; lsh2 = shB2 * wL - shA2 * sL;
+    const yL = lpB0 * sL + llp1; llp1 = lpB1 * sL - lpA1 * yL + llp2; llp2 = lpB2 * sL - lpA2 * yL;
+
+    const aR = arB0 * xR + rar1; rar1 = arB1 * xR - arA1 * aR + rar2; rar2 = arB2 * xR - arA2 * aR;
+    const tR = tpB0 * xR + rtp1; rtp1 = tpB1 * xR - tpA1 * tR + rtp2; rtp2 = tpB2 * xR - tpA2 * tR;
+    const bR = xR * 0.80 + aR * 0.22 + tR * 0.16;
+    const wR = wmB0 * bR + rwm1; rwm1 = wmB1 * bR - wmA1 * wR + rwm2; rwm2 = wmB2 * bR - wmA2 * wR;
+    const sR = shB0 * wR + rsh1; rsh1 = shB1 * wR - shA1 * sR + rsh2; rsh2 = shB2 * wR - shA2 * sR;
+    const yR = lpB0 * sR + rlp1; rlp1 = lpB1 * sR - lpA1 * yR + rlp2; rlp2 = lpB2 * sR - lpA2 * yR;
+
     const delayed = haasRing[hIdx];
     haasRing[hIdx] = yL - yR;
     if (++hIdx >= haasN) hIdx = 0;
 
-    const w = stereoWiden ? 0.16 : 0.04;
     const mL = yL * 0.92 + yR * 0.08 + delayed * w;
     const mR = yR * 0.92 + yL * 0.08 - delayed * w;
-    bufs.L[i] += mL;
-    bufs.R[i] += mR;
-    if (revSend > 0) {
-      bufs.revL[i] += mL * revSend;
-      bufs.revR[i] += mR * revSend;
+    outL[i] += mL;
+    outR[i] += mR;
+    if (useRev) {
+      revL[i] += mL * revSend;
+      revR[i] += mR * revSend;
     }
+    i++;
   }
 }
 
 function processStringFormantBus(bufs, revSend = 0.48) {
-  const mk = () => ({
-    hp: newBiquad('highpass', 58, 0.707),
-    f1: newBiquad('peaking', 265, 1.9, 3.8),
-    f2: newBiquad('peaking', 520, 1.8, 2.5),
-    f3: newBiquad('peaking', 1080, 1.6, -2.8),
-    f4: newBiquad('peaking', 2400, 1.7, 3.0),
-    lp: newBiquad('lowpass', 6400, 0.707),
-  });
-  const cL = mk(), cR = mk();
-  for (let i = 0; i < bufs.len; i++) {
-    const yL = stepBiquad(cL.lp, stepBiquad(cL.f4, stepBiquad(cL.f3, stepBiquad(cL.f2, stepBiquad(cL.f1, stepBiquad(cL.hp, bufs.strL[i]))))));
-    const yR = stepBiquad(cR.lp, stepBiquad(cR.f4, stepBiquad(cR.f3, stepBiquad(cR.f2, stepBiquad(cR.f1, stepBiquad(cR.hp, bufs.strR[i]))))));
-    bufs.L[i] += yL;
-    bufs.R[i] += yR;
-    if (revSend > 0) {
-      bufs.revL[i] += yL * revSend;
-      bufs.revR[i] += yR * revSend;
+  const hp = biquadCoeffs('highpass', 58, 0.707);
+  const f1 = biquadCoeffs('peaking', 265, 1.9, 3.6);
+  const f2 = biquadCoeffs('peaking', 520, 1.8, 2.2);
+  const f3 = biquadCoeffs('peaking', 1080, 1.6, -2.6);
+  const f4 = biquadCoeffs('peaking', 2600, 1.5, 4.2);
+  const air = biquadCoeffs('highshelf', 4800, 0.707, 3.0);
+  const lp = biquadCoeffs('lowpass', 9600, 0.707);
+
+  const hpB0 = hp.b0, hpB1 = hp.b1, hpB2 = hp.b2, hpA1 = hp.a1, hpA2 = hp.a2;
+  const f1B0 = f1.b0, f1B1 = f1.b1, f1B2 = f1.b2, f1A1 = f1.a1, f1A2 = f1.a2;
+  const f2B0 = f2.b0, f2B1 = f2.b1, f2B2 = f2.b2, f2A1 = f2.a1, f2A2 = f2.a2;
+  const f3B0 = f3.b0, f3B1 = f3.b1, f3B2 = f3.b2, f3A1 = f3.a1, f3A2 = f3.a2;
+  const f4B0 = f4.b0, f4B1 = f4.b1, f4B2 = f4.b2, f4A1 = f4.a1, f4A2 = f4.a2;
+  const arB0 = air.b0, arB1 = air.b1, arB2 = air.b2, arA1 = air.a1, arA2 = air.a2;
+  const lpB0 = lp.b0, lpB1 = lp.b1, lpB2 = lp.b2, lpA1 = lp.a1, lpA2 = lp.a2;
+
+  let lhp1 = 0, lhp2 = 0, lf11 = 0, lf12 = 0, lf21 = 0, lf22 = 0, lf31 = 0, lf32 = 0, lf41 = 0, lf42 = 0, lar1 = 0, lar2 = 0, llp1 = 0, llp2 = 0;
+  let rhp1 = 0, rhp2 = 0, rf11 = 0, rf12 = 0, rf21 = 0, rf22 = 0, rf31 = 0, rf32 = 0, rf41 = 0, rf42 = 0, rar1 = 0, rar2 = 0, rlp1 = 0, rlp2 = 0;
+
+  const strL = bufs.strL, strR = bufs.strR, outL = bufs.L, outR = bufs.R, revL = bufs.revL, revR = bufs.revR;
+  const useRev = revSend > 0;
+  const len = bufs.len;
+  let tailLeft = 0;
+
+  for (let i = 0; i < len; ) {
+    if (tailLeft <= 0 && (i & 63) === 0) {
+      const end = Math.min(len, i + 64);
+      let any = false;
+      for (let j = i; j < end; j++) {
+        if (strL[j] !== 0 || strR[j] !== 0) { any = true; break; }
+      }
+      if (!any) { i = end; continue; }
     }
+
+    const inL = strL[i];
+    const inR = strR[i];
+    if (inL !== 0 || inR !== 0) tailLeft = 2048;
+    else if (tailLeft > 0) tailLeft--;
+
+    let x = hpB0 * inL + lhp1; lhp1 = hpB1 * inL - hpA1 * x + lhp2; lhp2 = hpB2 * inL - hpA2 * x;
+    let y = f1B0 * x + lf11; lf11 = f1B1 * x - f1A1 * y + lf12; lf12 = f1B2 * x - f1A2 * y; x = y;
+    y = f2B0 * x + lf21; lf21 = f2B1 * x - f2A1 * y + lf22; lf22 = f2B2 * x - f2A2 * y; x = y;
+    y = f3B0 * x + lf31; lf31 = f3B1 * x - f3A1 * y + lf32; lf32 = f3B2 * x - f3A2 * y; x = y;
+    y = f4B0 * x + lf41; lf41 = f4B1 * x - f4A1 * y + lf42; lf42 = f4B2 * x - f4A2 * y; x = y;
+    y = arB0 * x + lar1; lar1 = arB1 * x - arA1 * y + lar2; lar2 = arB2 * x - arA2 * y; x = y;
+    const yL = lpB0 * x + llp1; llp1 = lpB1 * x - lpA1 * yL + llp2; llp2 = lpB2 * x - lpA2 * yL;
+
+    x = hpB0 * inR + rhp1; rhp1 = hpB1 * inR - hpA1 * x + rhp2; rhp2 = hpB2 * inR - hpA2 * x;
+    y = f1B0 * x + rf11; rf11 = f1B1 * x - f1A1 * y + rf12; rf12 = f1B2 * x - f1A2 * y; x = y;
+    y = f2B0 * x + rf21; rf21 = f2B1 * x - f2A1 * y + rf22; rf22 = f2B2 * x - f2A2 * y; x = y;
+    y = f3B0 * x + rf31; rf31 = f3B1 * x - f3A1 * y + rf32; rf32 = f3B2 * x - f3A2 * y; x = y;
+    y = f4B0 * x + rf41; rf41 = f4B1 * x - f4A1 * y + rf42; rf42 = f4B2 * x - f4A2 * y; x = y;
+    y = arB0 * x + rar1; rar1 = arB1 * x - arA1 * y + rar2; rar2 = arB2 * x - arA2 * y; x = y;
+    const yR = lpB0 * x + rlp1; rlp1 = lpB1 * x - lpA1 * yR + rlp2; rlp2 = lpB2 * x - lpA2 * yR;
+
+    outL[i] += yL;
+    outR[i] += yR;
+    if (useRev) {
+      revL[i] += yL * revSend;
+      revR[i] += yR * revSend;
+    }
+    i++;
   }
 }
 
 function applySidechainBus(bufs, duckDepth = 0.72, releaseSec = 0.22) {
   if (!bufs.scL) return;
   const n = bufs.len;
-  const atkSamples = Math.floor(0.004 * SR);
-  const relSamples = Math.floor(releaseSec * SR);
+  const atkSamples = Math.max(1, Math.floor(0.004 * SR));
+  const relSamples = Math.max(1, Math.floor(releaseSec * SR));
   const span = atkSamples + relSamples;
   const kicks = bufs.kickSamples;
   if (kicks.length > 1) kicks.sort((a, b) => a - b);
 
+  // Precompute ducking curve once instead of calling Math.exp() per sample
+  const envLut = new Float32Array(span);
+  for (let d = 0; d < atkSamples; d++) {
+    envLut[d] = 1 - duckDepth * (d / atkSamples);
+  }
+  const invRel = 1 / relSamples;
+  for (let d = atkSamples; d < span; d++) {
+    const u = (d - atkSamples) * invRel;
+    envLut[d] = 1 - duckDepth * Math.exp(-u * 3.2) * (1 - u);
+  }
+
+  const scL = bufs.scL, scR = bufs.scR, outL = bufs.L, outR = bufs.R;
   let kHead = 0;
   for (let i = 0; i < n; i++) {
-    const sL = bufs.scL[i];
-    const sR = bufs.scR[i];
+    const sL = scL[i];
+    const sR = scR[i];
     if (sL === 0 && sR === 0) continue;
     while (kHead < kicks.length && i >= kicks[kHead] + span) kHead++;
     let g = 1.0;
     for (let k = kHead; k < kicks.length && kicks[k] <= i; k++) {
-      const d = i - kicks[k];
-      const kg = d < atkSamples
-        ? 1 - duckDepth * (d / atkSamples)
-        : 1 - duckDepth * Math.exp(-((d - atkSamples) / Math.max(1, relSamples)) * 3.2) * (1 - (d - atkSamples) / Math.max(1, relSamples));
+      const kg = envLut[i - kicks[k]];
       if (kg < g) g = kg;
     }
-    bufs.L[i] += sL * g;
-    bufs.R[i] += sR * g;
+    outL[i] += sL * g;
+    outR[i] += sR * g;
   }
 }
 
@@ -2334,15 +2524,18 @@ function applyStereoReverb(bufs, roomSize = 0.80, damp = 0.34, wetGain = 0.38) {
   const t1 = Math.floor(0.007 * SR), t2 = Math.floor(0.013 * SR), t3 = Math.floor(0.021 * SR), t4 = Math.floor(0.031 * SR);
   let erIdx = 0;
 
-  const hpL = newBiquad('highpass', 175, 0.707);
-  const hpR = newBiquad('highpass', 175, 0.707);
+  const hp = biquadCoeffs('highpass', 175, 0.707);
+  const hpB0 = hp.b0, hpB1 = hp.b1, hpB2 = hp.b2, hpA1 = hp.a1, hpA2 = hp.a2;
+  let lhp1 = 0, lhp2 = 0, rhp1 = 0, rhp2 = 0;
   const fb = clamp(roomSize, 0.40, 0.90);
   const d1 = clamp(damp, 0.12, 0.75);
   const d2 = 1 - d1;
+  const revInL = bufs.revL, revInR = bufs.revR, outBufL = bufs.L, outBufR = bufs.R;
 
   for (let i = 0; i < bufs.len; i++) {
-    const inL = stepBiquad(hpL, bufs.revL[i]);
-    const inR = stepBiquad(hpR, bufs.revR[i]);
+    const rL = revInL[i], rR = revInR[i];
+    const inL = hpB0 * rL + lhp1; lhp1 = hpB1 * rL - hpA1 * inL + lhp2; lhp2 = hpB2 * rL - hpA2 * inL;
+    const inR = hpB0 * rR + rhp1; rhp1 = hpB1 * rR - hpA1 * inR + rhp2; rhp2 = hpB2 * rR - hpA2 * inR;
 
     erRingL[erIdx] = inL;
     erRingR[erIdx] = inR;
@@ -2392,16 +2585,49 @@ function applyStereoReverb(bufs, roomSize = 0.80, damp = 0.34, wetGain = 0.38) {
       if (++aR.idx >= aR.buf.length) aR.idx = 0;
     }
 
-    bufs.L[i] += (sigL * wetGain) + earlyL;
-    bufs.R[i] += (sigR * wetGain) + earlyR;
+    outBufL[i] += (sigL * wetGain) + earlyL;
+    outBufR[i] += (sigR * wetGain) + earlyR;
   }
 }
 
-function measureLufsBS1770(bufL, bufR, n) {
-  const s1L = newBiquad('highshelf', 1681.97, 0.70717, 4.0);
-  const s2L = newBiquad('highpass', 38.14, 0.50033);
-  const s1R = newBiquad('highshelf', 1681.97, 0.70717, 4.0);
-  const s2R = newBiquad('highpass', 38.14, 0.50033);
+// Exact ITU-R BS.1770-4 K-weighting bilinear coefficients at SR (44.1 kHz default)
+let _bs1770CachedSr = 0;
+let _bs1770Coeffs = null;
+function getBs1770Coeffs() {
+  if (_bs1770Coeffs && _bs1770CachedSr === SR) return _bs1770Coeffs;
+  const f0 = 1681.974450955533, G = 3.999843853973347, Q = 0.7071752369554196;
+  const K = Math.tan((Math.PI * f0) / SR);
+  const Vh = Math.pow(10, G / 20);
+  const Vb = Math.pow(Vh, 0.4996667741545416);
+  const a0_1 = 1 + K / Q + K * K;
+
+  const f02 = 38.13547087602444, Q2 = 0.5003270373238773;
+  const K2 = Math.tan((Math.PI * f02) / SR);
+  const a0_2 = 1 + K2 / Q2 + K2 * K2;
+
+  _bs1770CachedSr = SR;
+  _bs1770Coeffs = {
+    s1b0: (Vh + (Vb * K) / Q + K * K) / a0_1,
+    s1b1: (2 * (K * K - Vh)) / a0_1,
+    s1b2: (Vh - (Vb * K) / Q + K * K) / a0_1,
+    s1a1: (2 * (K * K - 1)) / a0_1,
+    s1a2: (1 - K / Q + K * K) / a0_1,
+    s2b0: 1 / a0_2,
+    s2b1: -2 / a0_2,
+    s2b2: 1 / a0_2,
+    s2a1: (2 * (K2 * K2 - 1)) / a0_2,
+    s2a2: (1 - K2 / Q2 + K2 * K2) / a0_2,
+  };
+  return _bs1770Coeffs;
+}
+
+export function measureLufsBS1770(bufL, bufR, n, interleaved = null) {
+  const c = getBs1770Coeffs();
+  const s1b0 = c.s1b0, s1b1 = c.s1b1, s1b2 = c.s1b2, s1a1 = c.s1a1, s1a2 = c.s1a2;
+  const s2b0 = c.s2b0, s2b1 = c.s2b1, s2b2 = c.s2b2, s2a1 = c.s2a1, s2a2 = c.s2a2;
+
+  let l11 = 0, l12 = 0, l21 = 0, l22 = 0;
+  let r11 = 0, r12 = 0, r21 = 0, r22 = 0;
 
   const hop = Math.floor(0.1 * SR);
   const numSub = Math.floor(n / hop);
@@ -2411,10 +2637,27 @@ function measureLufsBS1770(bufL, bufR, n) {
   for (let b = 0; b < numSub; b++) {
     const start = b * hop;
     let sum = 0;
-    for (let j = 0; j < hop; j++) {
-      const yl = stepBiquad(s2L, stepBiquad(s1L, bufL[start + j]));
-      const yr = stepBiquad(s2R, stepBiquad(s1R, bufR[start + j]));
-      sum += yl * yl + yr * yr;
+    if (interleaved) {
+      const base = start * 2;
+      for (let j = 0; j < hop; j++) {
+        const xl = interleaved[base + j * 2];
+        const xr = interleaved[base + j * 2 + 1];
+        const y1l = s1b0 * xl + l11; l11 = s1b1 * xl - s1a1 * y1l + l12; l12 = s1b2 * xl - s1a2 * y1l;
+        const yl = s2b0 * y1l + l21; l21 = s2b1 * y1l - s2a1 * yl + l22; l22 = s2b2 * y1l - s2a2 * yl;
+        const y1r = s1b0 * xr + r11; r11 = s1b1 * xr - s1a1 * y1r + r12; r12 = s1b2 * xr - s1a2 * y1r;
+        const yr = s2b0 * y1r + r21; r21 = s2b1 * y1r - s2a1 * yr + r22; r22 = s2b2 * y1r - s2a2 * yr;
+        sum += yl * yl + yr * yr;
+      }
+    } else {
+      for (let j = 0; j < hop; j++) {
+        const xl = bufL[start + j];
+        const xr = bufR[start + j];
+        const y1l = s1b0 * xl + l11; l11 = s1b1 * xl - s1a1 * y1l + l12; l12 = s1b2 * xl - s1a2 * y1l;
+        const yl = s2b0 * y1l + l21; l21 = s2b1 * y1l - s2a1 * yl + l22; l22 = s2b2 * y1l - s2a2 * yl;
+        const y1r = s1b0 * xr + r11; r11 = s1b1 * xr - s1a1 * y1r + r12; r12 = s1b2 * xr - s1a2 * y1r;
+        const yr = s2b0 * y1r + r21; r21 = s2b1 * y1r - s2a1 * yr + r22; r22 = s2b2 * y1r - s2a2 * yr;
+        sum += yl * yl + yr * yr;
+      }
     }
     subPowers[b] = sum / hop;
   }
@@ -2443,50 +2686,16 @@ function measureLufsBS1770(bufL, bufR, n) {
   return -0.691 + 10 * Math.log10(relSum / relCount + 1e-12);
 }
 
-function masterAndInterleave(bufs, targetLufs = -14.0) {
-  const n = bufs.len;
-  if (n === 0) return new Float32Array(0);
-  const fadeIn = Math.min(Math.floor(0.03 * SR), n);
-  const fadeOut = Math.min(Math.floor(3.0 * SR), n);
-
-  const dcL = newBiquad('highpass', 24, 0.707);
-  const dcR = newBiquad('highpass', 24, 0.707);
-
-  for (let i = 0; i < n; i++) {
-    let l = Number.isFinite(bufs.L[i]) ? stepBiquad(dcL, bufs.L[i]) : 0;
-    let r = Number.isFinite(bufs.R[i]) ? stepBiquad(dcR, bufs.R[i]) : 0;
-    if (i < fadeIn) {
-      const g = i / fadeIn;
-      l *= g; r *= g;
-    }
-    if (i > n - fadeOut) {
-      const u = (n - i) / fadeOut;
-      const g = 0.5 - 0.5 * Math.cos(Math.PI * u);
-      l *= g; r *= g;
-    }
-    bufs.L[i] = l;
-    bufs.R[i] = r;
-  }
-
-  const lufs = measureLufsBS1770(bufs.L, bufs.R, n);
-  const gain = clamp(Math.pow(10, (targetLufs - lufs) / 20), 0.25, 4.5);
-
+function applyGainAndLimit(bufL, bufR, n, gain, interleaved, dqIdx, dqVal, lookSamples, cap, relCoeff) {
   const ceiling = 0.85;
-  const lookSamples = Math.floor(0.003 * SR);
-  const relCoeff = Math.exp(-1 / (0.065 * SR));
-
-  // Streaming O(n) monotonic deque for sliding-window minimum over [i, i + lookSamples] (~1 KB RAM)
-  const cap = lookSamples + 4;
-  const dqIdx = new Int32Array(cap);
-  const dqVal = new Float32Array(cap);
   let head = 0, tail = 0;
-
-  const interleaved = new Float32Array(n * 2);
   let limEnv = 1.0;
   const totalIter = n + lookSamples;
   for (let t = 0; t < totalIter; t++) {
     if (t < n) {
-      const pk = Math.max(Math.abs(bufs.L[t]), Math.abs(bufs.R[t])) * gain;
+      const aL = bufL[t] < 0 ? -bufL[t] : bufL[t];
+      const aR = bufR[t] < 0 ? -bufR[t] : bufR[t];
+      const pk = (aL > aR ? aL : aR) * gain;
       const req = pk > ceiling ? ceiling / pk : 1.0;
       while (head !== tail) {
         const back = tail === 0 ? cap - 1 : tail - 1;
@@ -2510,11 +2719,61 @@ function masterAndInterleave(bufs, targetLufs = -14.0) {
         limEnv = targetG + relCoeff * (limEnv - targetG);
       }
       const gTot = gain * limEnv;
-      const outL = bufs.L[i] * gTot;
-      const outR = bufs.R[i] * gTot;
-      interleaved[i * 2]     = Math.abs(outL) > 0.87 ? Math.sign(outL) * (0.87 + 0.06 * Math.tanh((Math.abs(outL) - 0.87) * 12)) : outL;
-      interleaved[i * 2 + 1] = Math.abs(outR) > 0.87 ? Math.sign(outR) * (0.87 + 0.06 * Math.tanh((Math.abs(outR) - 0.87) * 12)) : outR;
+      const outL = bufL[i] * gTot;
+      const outR = bufR[i] * gTot;
+      interleaved[i * 2]     = Math.abs(outL) > 0.87 ? Math.sign(outL) * (0.87 + 0.06 * fastTanh((Math.abs(outL) - 0.87) * 12)) : outL;
+      interleaved[i * 2 + 1] = Math.abs(outR) > 0.87 ? Math.sign(outR) * (0.87 + 0.06 * fastTanh((Math.abs(outR) - 0.87) * 12)) : outR;
     }
+  }
+}
+
+function masterAndInterleave(bufs, targetLufs = -14.0, tailSec = 2.4) {
+  const n = bufs.len;
+  if (n === 0) return new Float32Array(0);
+  const fadeIn = Math.min(Math.floor(0.03 * SR), n);
+  // Keep fade-out strictly inside the trailing tail so the final bar never loses level early
+  const fadeOut = Math.min(Math.floor(Math.max(0.5, tailSec - 0.1) * SR), n);
+
+  const dc = biquadCoeffs('highpass', 24, 0.707);
+  const dcB0 = dc.b0, dcB1 = dc.b1, dcB2 = dc.b2, dcA1 = dc.a1, dcA2 = dc.a2;
+  let dl1 = 0, dl2 = 0, dr1 = 0, dr2 = 0;
+  const bufL = bufs.L, bufR = bufs.R;
+
+  for (let i = 0; i < n; i++) {
+    const rawL = Number.isFinite(bufL[i]) ? bufL[i] : 0;
+    const rawR = Number.isFinite(bufR[i]) ? bufR[i] : 0;
+    let l = dcB0 * rawL + dl1; dl1 = dcB1 * rawL - dcA1 * l + dl2; dl2 = dcB2 * rawL - dcA2 * l;
+    let r = dcB0 * rawR + dr1; dr1 = dcB1 * rawR - dcA1 * r + dr2; dr2 = dcB2 * rawR - dcA2 * r;
+    if (i < fadeIn) {
+      const g = i / fadeIn;
+      l *= g; r *= g;
+    }
+    if (i > n - fadeOut) {
+      const u = (n - i) / fadeOut;
+      const g = 0.5 - 0.5 * Math.cos(Math.PI * u);
+      l *= g; r *= g;
+    }
+    bufL[i] = l;
+    bufR[i] = r;
+  }
+
+  const lufs = measureLufsBS1770(bufL, bufR, n);
+  let gain = clamp(Math.pow(10, (targetLufs - lufs) / 20), 0.25, 4.5);
+
+  const lookSamples = Math.floor(0.003 * SR);
+  const relCoeff = Math.exp(-1 / (0.065 * SR));
+  const cap = lookSamples + 4;
+  const dqIdx = new Int32Array(cap);
+  const dqVal = new Float32Array(cap);
+  const interleaved = new Float32Array(n * 2);
+
+  // Two-pass loudness trim compensates for limiter attenuation on dynamic tracks
+  for (let pass = 0; pass < 3; pass++) {
+    applyGainAndLimit(bufL, bufR, n, gain, interleaved, dqIdx, dqVal, lookSamples, cap, relCoeff);
+    const actualLufs = measureLufsBS1770(null, null, n, interleaved);
+    const errDb = targetLufs - actualLufs;
+    if (Math.abs(errDb) <= 0.12) break;
+    gain = clamp(gain * Math.pow(10, (errDb * 1.1) / 20), 0.25, 6.0);
   }
   return interleaved;
 }
@@ -2548,6 +2807,7 @@ function getBarHarmony(style, section, rootMidi, scaleName, barInSec, secLen) {
     const cRoot = extScaleNote(rootMidi, 'major', item.deg, 0);
     const nRoot = extScaleNote(rootMidi, 'major', next.deg, 0);
     const isAltDom = item.q === '7b9';
+    const isSecDom = item.q === '13' && item.deg === 5;
     return {
       deg: item.deg,
       cRoot,
@@ -2555,22 +2815,17 @@ function getBarHarmony(style, section, rootMidi, scaleName, barInSec, secLen) {
       nextBassMidi: nRoot - 24,
       chordNotes: voiceLeadChord(buildQualityChord(cRoot, item.q), rootMidi + 6, 54, 77),
       isMinor: item.q.startsWith('m'),
-      melScale: isAltDom ? 'harmonicMinor' : 'major',
-      scaleRoot: isAltDom ? extScaleNote(rootMidi, 'major', 1, 0) : rootMidi,
+      melScale: isAltDom ? 'harmonicMinor' : isSecDom ? 'mixolydian' : 'major',
+      scaleRoot: isAltDom ? extScaleNote(rootMidi, 'major', 1, 0) : isSecDom ? cRoot : rootMidi,
     };
   }
 
   if (style === 'classical') {
-    const seq =
-      secLen === 6 && isVerse
-        ? [{ deg: 0, q: 'min' }, { deg: 5, q: 'maj' }, { deg: 3, q: 'min' }, { deg: 1, q: 'm7b5' }, { deg: 4, q: '7', hm: true }, { deg: 0, q: 'min' }]
-        : secLen === 6 && isChorus
-        ? [{ deg: 0, q: 'min' }, { deg: 2, q: 'maj' }, { deg: 5, q: 'maj' }, { deg: 3, q: 'min' }, { deg: 4, q: '7', hm: true }, { deg: 0, q: 'min' }]
-        : isBridge
-        ? [{ deg: 3, q: 'min' }, { deg: 6, q: 'dim7', hm: true }, { deg: 2, q: 'maj' }, { deg: 4, q: '7', hm: true }]
-        : isChorus
-        ? [{ deg: 0, q: 'min' }, { deg: 2, q: 'maj' }, { deg: 5, q: 'maj' }, { deg: 4, q: '7', hm: true }]
-        : [{ deg: 0, q: 'min' }, { deg: 3, q: 'min' }, { deg: 4, q: '7', hm: true }, { deg: 0, q: 'min' }];
+    const seq = isBridge
+      ? [{ deg: 3, q: 'min' }, { deg: 6, q: 'dim7', hm: true }, { deg: 2, q: 'maj' }, { deg: 4, q: '7', hm: true }]
+      : isChorus
+      ? [{ deg: 0, q: 'min' }, { deg: 2, q: 'maj' }, { deg: 5, q: 'maj' }, { deg: 4, q: '7', hm: true }]
+      : [{ deg: 0, q: 'min' }, { deg: 3, q: 'min' }, { deg: 4, q: '7', hm: true }, { deg: 0, q: 'min' }];
     const item = seq[barInSec % seq.length];
     const next = seq[(barInSec + 1) % seq.length];
     const cRoot = extScaleNote(rootMidi, item.hm ? 'harmonicMinor' : 'minor', item.deg, 0);
@@ -2666,6 +2921,7 @@ function getBarHarmony(style, section, rootMidi, scaleName, barInSec, secLen) {
 
   return {
     deg,
+    nextDeg,
     cRoot: chordRoot,
     bassMidi: bassM,
     nextBassMidi: nextBassM,
@@ -2680,8 +2936,8 @@ function getBarHarmony(style, section, rootMidi, scaleName, barInSec, secLen) {
   };
 }
 
-function buildSectionMelodyEvents(rand, style, track, secLen, section, melLow, melHigh) {
-  const cycleBars = secLen === 6 ? 6 : 4;
+function buildSectionMelodyEvents(rand, style, track, section, melLow, melHigh) {
+  const cycleBars = 4;
   const stepsTotal = cycleBars * 16;
   const events = [];
   const isChorus = section === 'chorus';
@@ -2762,7 +3018,7 @@ function buildSectionMelodyEvents(rand, style, track, secLen, section, melLow, m
   const pat = templates[style] || [0, 6, 8, 12];
 
   for (let b = 0; b < 2; b++) {
-    const harm = getBarHarmony(style, section, track.root, track.scale, b, secLen);
+    const harm = getBarHarmony(style, section, track.root, track.scale, b, 4);
     const sRoot = harm.scaleRoot || track.root;
     for (let pi = 0; pi < pat.length; pi++) {
       const s = pat[pi];
@@ -2781,7 +3037,7 @@ function buildSectionMelodyEvents(rand, style, track, secLen, section, melLow, m
   }
 
   for (let b = 0; b < cycleBars; b++) {
-    const harm = getBarHarmony(style, section, track.root, track.scale, b, secLen);
+    const harm = getBarHarmony(style, section, track.root, track.scale, b, 4);
     const sRoot = harm.scaleRoot || track.root;
     const isPhraseEndBar = b === cycleBars - 1;
     const srcBar = b % 2;
@@ -2841,8 +3097,9 @@ function buildSectionMelodyEvents(rand, style, track, secLen, section, melLow, m
 
 export function synthesizeTrack(track, trackIdx, seed = 1337) {
   const baseSeed = Number.isFinite(seed) ? (seed >>> 0) : 1337;
-  const rand = mulberry32(baseSeed + trackIdx * 7919);
-  const randGtrR = mulberry32(baseSeed + trackIdx * 7919 + 104729);
+  const trackSeed = hashTrackSeed(baseSeed, trackIdx);
+  const rand = mulberry32(trackSeed);
+  const randGtrR = mulberry32(hashTrackSeed(baseSeed, trackIdx + 997));
   const secMap = getSectionLayout(track.bars);
   const totalBars = secMap.length;
   const beatSec = 60 / track.bpm;
@@ -2883,14 +3140,27 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
     st === 'edm'       ? [63, 80] :
                          [64, 81];
 
-  const melodyVerse  = buildSectionMelodyEvents(rand, st, track, track.bars[1], 'verse', melRange[0], melRange[1]);
-  const melodyChorus = buildSectionMelodyEvents(rand, st, track, track.bars[2], 'chorus', melRange[0], melRange[1]);
-  const melodyBridge = buildSectionMelodyEvents(rand, st, track, track.bars[3], 'bridge', melRange[0], melRange[1]);
+  const melodyVerse  = buildSectionMelodyEvents(rand, st, track, 'verse', melRange[0], melRange[1]);
+  const melodyChorus = buildSectionMelodyEvents(rand, st, track, 'chorus', melRange[0], melRange[1]);
+  const melodyBridge = buildSectionMelodyEvents(rand, st, track, 'bridge', melRange[0], melRange[1]);
+
+  const diatonicNear = (targetMidi, scaleName, degOffset) => {
+    const sc = EXT_SCALES[scaleName] || EXT_SCALES.minor;
+    let best = targetMidi, bestDiff = 999;
+    for (let oct = -3; oct <= 2; oct++) {
+      for (let i = 0; i < sc.length; i++) {
+        const m = track.root + oct * 12 + sc[i];
+        const d = Math.abs(m - targetMidi);
+        if (d < bestDiff) { bestDiff = d; best = extScaleNote(track.root, scaleName, oct * sc.length + i + degOffset, 0); }
+      }
+    }
+    return best;
+  };
 
   for (let b = 0; b < totalBars; b++) {
     const { section, barInSec, secLen } = secMap[b];
     const harm = getBarHarmony(st, section, track.root, track.scale, barInSec, secLen);
-    const { deg, bassMidi, nextBassMidi, chordNotes, isMinor, cRoot } = harm;
+    const { deg, nextDeg = deg, bassMidi, nextBassMidi, chordNotes, isMinor, cRoot } = harm;
 
     const isIntro  = section === 'intro';
     const isVerse  = section === 'verse';
@@ -2969,16 +3239,16 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
           }
 
         } else if (st === 'country') {
-          if (s === 0 || s === 8 || (s === 14 && b % 2 === 1)) addKick(bufs, t, (s === 14 ? 0.46 : 0.76) * energy, 'acoustic', false, rand);
+          if (s === 0 || s === 8 || (s === 14 && b % 2 === 1)) addKick(bufs, t, (s === 14 ? 0.38 : 0.62) * energy, 'acoustic', false, rand);
           if (s === 4 || s === 12) {
             addSnare(bufs, t, (isChorus ? 0.64 : 0.48) * energy, rand, isChorus ? 'country' : 'rim', 0.18, 0.08);
             if (!isChorus) addSnare(bufs, t, 0.26 * energy, rand, 'country', 0.14, -0.08);
-            if (isChorus) addCymbal(bufs, t, 0.13 * energy, 'tambourine', rand, 0.40, 0.16);
+            if (isChorus) addCymbal(bufs, t, 0.18 * energy, 'tambourine', rand, 0.36, 0.16);
           }
           // Classic 16th-note Country train-beat brush shuffle!
-          const brushAmp = (s % 4 === 2 ? 0.27 : s % 2 === 0 ? 0.17 : 0.10) * energy;
-          addSnare(bufs, t, brushAmp, rand, 'brush', 0.10, -0.28);
-          if (s % 4 === 2) addCymbal(bufs, t, 0.12 * energy, 'shaker', rand, 0.34, 0.10);
+          const brushAmp = (s % 4 === 2 ? 0.30 : s % 2 === 0 ? 0.19 : 0.11) * energy;
+          addSnare(bufs, t, brushAmp, rand, 'brush', 0.10, -0.24);
+          if (s % 4 === 2) addCymbal(bufs, t, 0.18 * energy, 'shaker', rand, 0.30, 0.12);
           if (isFill && (s === 13 || s === 14 || s === 15)) addTom(bufs, t, 0.38 * energy, 145 - (s - 13) * 18, 0.25);
 
         } else if (st === 'latin') {
@@ -3065,21 +3335,21 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
 
         } else if (st === 'jazz') {
           if (s === 0 || s === 4 || s === 6 || s === 8 || s === 12 || s === 14) {
-            addCymbal(bufs, t, (s % 4 === 0 ? 0.34 : 0.22) * energy, 'jazzRide', rand, 0.44, 0.22);
+            addCymbal(bufs, t, (s % 4 === 0 ? 0.42 : 0.29) * energy, 'jazzRide', rand, 0.42, 0.22);
           }
-          if (s === 4 || s === 12) addCymbal(bufs, t, 0.22 * energy, 'hatFoot', rand, -0.40, 0.12);
-          if (s === 0 || (s === 8 && b % 2 === 1)) addKick(bufs, t, 0.40 * energy, 'jazz', false, rand);
+          if (s === 4 || s === 12) addCymbal(bufs, t, 0.25 * energy, 'hatFoot', rand, -0.38, 0.12);
+          if (s === 0 || (s === 8 && b % 2 === 1)) addKick(bufs, t, 0.38 * energy, 'jazz', false, rand);
           if (s === 4 || s === 12 || ((s === 6 || s === 10 || s === 14 || (isFill && s >= 12)) && rand() < 0.62)) {
-            addSnare(bufs, t, (s === 4 || s === 12 ? 0.22 : 0.26) * energy, rand, 'brush', 0.22, -0.28);
+            addSnare(bufs, t, (s === 4 || s === 12 ? 0.24 : 0.28) * energy, rand, 'brush', 0.22, -0.26);
           }
 
         } else if (st === 'folk') {
-          if (s === 0 || s === 6 || s === 8) addKick(bufs, t, (s === 6 ? 0.40 : 0.56) * energy, 'bodhran', false, rand);
+          if (s === 0 || s === 6 || s === 8) addKick(bufs, t, (s === 6 ? 0.34 : 0.46) * energy, 'bodhran', false, rand);
           if (s === 4 || s === 12) {
-            addSnare(bufs, t, 0.36 * energy, rand, 'brush', 0.16, -0.22);
-            if (isChorus) addCymbal(bufs, t, 0.14 * energy, 'tambourine', rand, 0.42, 0.16);
+            addSnare(bufs, t, 0.36 * energy, rand, 'brush', 0.16, -0.18);
+            if (isChorus) addCymbal(bufs, t, 0.18 * energy, 'tambourine', rand, 0.34, 0.16);
           }
-          addCymbal(bufs, t, (s % 4 === 2 ? 0.14 : s % 2 === 0 ? 0.10 : 0.05) * energy, 'shaker', rand, 0.40, 0.10);
+          addCymbal(bufs, t, (s % 4 === 2 ? 0.18 : s % 2 === 0 ? 0.13 : 0.07) * energy, 'shaker', rand, 0.32, 0.12);
         }
       }
     }
@@ -3096,7 +3366,7 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
           : [bassMidi, extScaleNote(track.root, 'major', deg + 4, -2), extScaleNote(track.root, 'major', deg + 1, -2), nextBassMidi + 1];
         for (let q = 0; q < 4; q++) {
           const prevF = q > 0 ? midiToFreq(walk[q - 1]) : 0;
-          addBass(bufs, stepTime(b, q * 4, 2.2), beatSec * 0.94, midiToFreq(walk[q]), 0.58 * energy, 'upright', rand, q === 3 ? prevF : 0);
+          addBass(bufs, stepTime(b, q * 4, 2.2), beatSec * 0.94, midiToFreq(walk[q]), 0.46 * energy, 'upright', rand, q === 3 ? prevF : 0);
         }
       } else if (st === 'metal' || st === 'rock') {
         const bSteps = st === 'metal'
@@ -3105,40 +3375,47 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
         for (let bi = 0; bi < bSteps.length; bi++) {
           const s = bSteps[bi];
           const nextS = bi + 1 < bSteps.length ? bSteps[bi + 1] : 16;
-          const fillNote = (isFill && s >= 12) ? nextBassMidi + (s === 12 ? 3 : -2) : bassMidi;
-          addBass(bufs, stepTime(b, s), stepSec * Math.max(0.85, (nextS - s) * 0.92), midiToFreq(fillNote), 0.56 * energy, st === 'metal' ? 'metalBass' : 'picked', rand);
+          // Diatonic fill tones stay strictly inside the track's scale
+          const fillNote = (isFill && s >= 12)
+            ? diatonicNear(nextBassMidi, track.scale, s === 12 ? 2 : -1)
+            : bassMidi;
+          addBass(bufs, stepTime(b, s), stepSec * Math.max(0.85, (nextS - s) * 0.92), midiToFreq(fillNote), 0.46 * energy, st === 'metal' ? 'metalBass' : 'picked', rand);
         }
       } else if (st === 'country' || st === 'folk') {
-        addBass(bufs, stepTime(b, 0, 2), beatSec * 1.85, midiToFreq(bassMidi), 0.54 * energy, 'upright', rand);
-        addBass(bufs, stepTime(b, 8, 2), beatSec * 1.45, midiToFreq(bassMidi + 7), 0.50 * energy, 'upright', rand);
+        const bAmp = st === 'country' ? 0.36 : 0.34;
+        addBass(bufs, stepTime(b, 0, 2), beatSec * 1.85, midiToFreq(bassMidi), bAmp * energy, 'upright', rand);
+        addBass(bufs, stepTime(b, 8, 2), beatSec * 1.45, midiToFreq(bassMidi + 7), (bAmp - 0.04) * energy, 'upright', rand);
         if (b % 2 === 1) {
-          const walkUp = nextBassMidi > bassMidi ? nextBassMidi - 2 : nextBassMidi + 2;
-          addBass(bufs, stepTime(b, 14, 2), stepSec * 1.85, midiToFreq(walkUp), 0.42 * energy, 'upright', rand);
+          let walkUp = diatonicNear(nextBassMidi, track.scale, nextBassMidi >= bassMidi ? -1 : 1);
+          if (walkUp === bassMidi || walkUp === nextBassMidi) {
+            walkUp = diatonicNear(nextBassMidi, track.scale, nextBassMidi >= bassMidi ? 1 : -1);
+          }
+          addBass(bufs, stepTime(b, 14, 2), stepSec * 1.85, midiToFreq(walkUp), (bAmp - 0.08) * energy, 'upright', rand);
         }
       } else if (st === 'classical') {
         addStringNote(bufs, stepTime(b, 0), beatSec * 2.9, midiToFreq(bassMidi), 0.28 * energy, -0.45, rand, 'cello');
         const passNote = b % 2 === 1 ? (nextBassMidi > bassMidi ? nextBassMidi - 1 : nextBassMidi + 2) : bassMidi + 7;
         addStringNote(bufs, stepTime(b, 12), beatSec * 0.95, midiToFreq(passNote), 0.24 * energy, -0.45, rand, 'cello');
       } else if (st === 'latin') {
-        addBass(bufs, stepTime(b, 0, 2), stepSec * 2.8, midiToFreq(bassMidi), 0.48 * energy, 'fingerBass', rand);
-        addBass(bufs, stepTime(b, 6, 2), stepSec * 5.2, midiToFreq(bassMidi + 7), 0.58 * energy, 'fingerBass', rand);
-        addBass(bufs, stepTime(b, 14, 2), stepSec * 1.85, midiToFreq(nextBassMidi), 0.58 * energy, 'fingerBass', rand);
+        addBass(bufs, stepTime(b, 0, 2), stepSec * 2.8, midiToFreq(bassMidi), 0.44 * energy, 'fingerBass', rand);
+        addBass(bufs, stepTime(b, 6, 2), stepSec * 5.2, midiToFreq(bassMidi + 7), 0.50 * energy, 'fingerBass', rand);
+        addBass(bufs, stepTime(b, 14, 2), stepSec * 1.85, midiToFreq(nextBassMidi), 0.50 * energy, 'fingerBass', rand);
       } else if (st === 'edm') {
         if (!isBridge) {
           const bSteps = [0, 3, 6, 8, 10, 14];
           for (const s of bSteps) {
-            addBass(bufs, stepTime(b, s), stepSec * 1.9, midiToFreq(bassMidi), 0.46 * energy, 'sub', rand, 0, true);
-            addBass(bufs, stepTime(b, s), stepSec * 1.8, midiToFreq(bassMidi + 12), 0.32 * energy, 'synthBass', rand, 0, true);
+            addBass(bufs, stepTime(b, s), stepSec * 1.9, midiToFreq(bassMidi), 0.36 * energy, 'sub', rand, 0, true);
+            addBass(bufs, stepTime(b, s), stepSec * 1.8, midiToFreq(bassMidi + 12), 0.30 * energy, 'synthBass', rand, 0, true);
           }
         } else if (barInSec < secLen - 2) {
           // Warm sustained breakdown sub bass (cuts cleanly before final 2-bar riser build)
-          addBass(bufs, stepTime(b, 0), beatSec * 3.85, midiToFreq(bassMidi), 0.38 * energy, 'sub', rand, 0, false);
+          addBass(bufs, stepTime(b, 0), beatSec * 3.85, midiToFreq(bassMidi), 0.32 * energy, 'sub', rand, 0, false);
         }
       } else if (st === 'house') {
         const bSteps = [0, 3, 6, 10, 14];
         for (const s of bSteps) {
           const oct = (s === 6 || s === 14) ? 12 : 0;
-          addBass(bufs, stepTime(b, s), stepSec * 1.95, midiToFreq(bassMidi + oct), 0.52 * energy, 'houseOrgan', rand, 0, true);
+          addBass(bufs, stepTime(b, s), stepSec * 1.95, midiToFreq(bassMidi + oct), 0.42 * energy, 'houseOrgan', rand, 0, true);
         }
       } else if (st === 'pop') {
         const bSteps = isChorus ? [0, 2, 4, 6, 8, 10, 12, 14] : [0, 4, 6, 8, 12, 14];
@@ -3146,7 +3423,7 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
           const s = bSteps[bi];
           const nextS = bi + 1 < bSteps.length ? bSteps[bi + 1] : 16;
           const oct = s === 14 ? 12 : 0;
-          addBass(bufs, stepTime(b, s), stepSec * Math.max(0.95, (nextS - s) * 0.92), midiToFreq(bassMidi + oct), 0.52 * energy, isChorus ? 'synthBass' : 'fingerBass', rand, 0, isChorus);
+          addBass(bufs, stepTime(b, s), stepSec * Math.max(0.95, (nextS - s) * 0.92), midiToFreq(bassMidi + oct), 0.42 * energy, isChorus ? 'synthBass' : 'fingerBass', rand, 0, isChorus);
         }
       }
     }
@@ -3201,29 +3478,29 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
     } else if (st === 'country') {
       const fullChord = buildAcousticGuitarVoicing(cRoot, isMinor, 40);
       const strumPattern = [
-        { s: 0, type: 'bass', vel: 0.26 },
-        { s: 4, type: 'down', vel: 0.16 },
-        { s: 6, type: 'up', vel: 0.12 },
-        { s: 8, type: 'bass', vel: 0.24 },
-        { s: 10, type: 'up', vel: 0.11 },
-        { s: 12, type: 'down', vel: 0.16 },
-        { s: 14, type: 'up', vel: 0.13 },
+        { s: 0, type: 'bass', vel: 0.30 },
+        { s: 4, type: 'down', vel: 0.23 },
+        { s: 6, type: 'up', vel: 0.18 },
+        { s: 8, type: 'bass', vel: 0.28 },
+        { s: 10, type: 'up', vel: 0.16 },
+        { s: 12, type: 'down', vel: 0.23 },
+        { s: 14, type: 'up', vel: 0.19 },
       ];
       for (const hit of strumPattern) {
         const baseT = stepTime(b, hit.s, 2.5);
         if (hit.type === 'bass') {
           const bNote = hit.s === 0 ? fullChord[0] : fullChord[1];
-          addGuitarNote(bufs, baseT, beatSec * 1.15, midiToFreq(bNote), hit.vel * energy, rand, -0.34, 'acoustic', { targetBus: 'ac', stereoOffsetMs: 8 });
+          addGuitarNote(bufs, baseT, beatSec * 1.15, midiToFreq(bNote), hit.vel * energy, rand, -0.26, 'acoustic', { targetBus: 'ac', stereoOffsetMs: 8 });
         } else {
           const sub = fullChord.slice(1);
           const notes = hit.type === 'up' ? [...sub].reverse().slice(0, 4) : sub;
           notes.forEach((m, idx) => {
-            addGuitarNote(bufs, baseT + idx * (hit.type === 'down' ? 420 : 280), beatSec * 0.85, midiToFreq(m), hit.vel * energy * 0.72, rand, -0.45 + idx * 0.24, 'acoustic', { targetBus: 'ac', stereoOffsetMs: 10 });
+            addGuitarNote(bufs, baseT + idx * (hit.type === 'down' ? 420 : 280), beatSec * 0.85, midiToFreq(m), hit.vel * energy * 0.78, rand, -0.40 + idx * 0.22, 'acoustic', { targetBus: 'ac', stereoOffsetMs: 10 });
           });
         }
       }
       if (isChorus && barInSec % 2 === 0) {
-        addStringNote(bufs, stepTime(b, 0), beatSec * 3.8, midiToFreq(fullChord[3] + 12), 0.15 * energy, 0.42, rand, 'soloViolin', -2);
+        addStringNote(bufs, stepTime(b, 0), beatSec * 3.8, midiToFreq(fullChord[3] + 12), 0.19 * energy, 0.38, rand, 'soloViolin', -2);
       }
 
     } else if (st === 'folk') {
@@ -3232,15 +3509,15 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
       const fingerSteps = [2, 6, 10, 14];
       for (let i = 0; i < 4; i++) {
         const bn = i % 2 === 0 ? fullChord[0] : fullChord[1];
-        addGuitarNote(bufs, stepTime(b, bassThumb[i], 2.5), beatSec * 1.15, midiToFreq(bn), 0.26 * energy, rand, -0.36, 'acoustic', { targetBus: 'ac', stereoOffsetMs: 9 });
+        addGuitarNote(bufs, stepTime(b, bassThumb[i], 2.5), beatSec * 1.15, midiToFreq(bn), 0.24 * energy, rand, -0.22, 'acoustic', { targetBus: 'ac', stereoOffsetMs: 9 });
         const fn = fullChord[2 + (i % 4)];
-        addGuitarNote(bufs, stepTime(b, fingerSteps[i], 2.5), beatSec * 1.35, midiToFreq(fn), 0.22 * energy, rand, 0.36, 'acoustic', { targetBus: 'ac', stereoOffsetMs: 11 });
+        addGuitarNote(bufs, stepTime(b, fingerSteps[i], 2.5), beatSec * 1.35, midiToFreq(fn), 0.26 * energy, rand, 0.24, 'acoustic', { targetBus: 'ac', stereoOffsetMs: 11 });
       }
       if (isChorus) {
         // Off-beat bluegrass/Celtic mandolin chop on beats 2 & 4 ("&" / steps 2, 6, 10, 14)
         for (const h of [2, 6, 10, 14]) {
           fullChord.slice(3).forEach((m, idx) => {
-            addGuitarNote(bufs, stepTime(b, h, 3) + idx * 240, stepSec * 1.65, midiToFreq(m), 0.12 * energy, rand, 0.45 - idx * 0.2, 'mandolin', { targetBus: 'ac' });
+            addGuitarNote(bufs, stepTime(b, h, 3) + idx * 240, stepSec * 1.65, midiToFreq(m), 0.16 * energy, rand, 0.36 - idx * 0.18, 'mandolin', { targetBus: 'ac' });
           });
         }
       }
@@ -3265,12 +3542,12 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
       }
 
     } else if (st === 'edm') {
-      const filterOpen = isChorus ? 6400 : isBridge ? 1400 + (barInSec / secLen) * 3400 : 1300 + (barInSec / secLen) * 2500;
+      const filterOpen = isChorus ? 6800 : isBridge ? 1500 + (barInSec / secLen) * 3600 : 1400 + (barInSec / secLen) * 2600;
       if (isChorus) {
         const stabSteps = [0, 3, 6, 10, 12, 14];
         for (const s of stabSteps) {
           chordNotes.forEach((m, idx) => {
-            addSynthVoice(bufs, stepTime(b, s), stepSec * 2.1, midiToFreq(m), 0.16 * energy, -0.65 + idx * 0.65, 'supersaw', { cutoffHz: filterOpen, sidechain: true, revSend: 0.32, delSend: 0.18, rand, width: 0.90 });
+            addSynthVoice(bufs, stepTime(b, s), stepSec * 2.1, midiToFreq(m), 0.19 * energy, -0.65 + idx * 0.65, 'supersaw', { cutoffHz: filterOpen, sidechain: true, revSend: 0.32, delSend: 0.18, rand, width: 0.90 });
           });
         }
       } else {
@@ -3279,23 +3556,23 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
         for (let ai = 0; ai < arpSteps.length; ai++) {
           if (isLastBridgeBar && arpSteps[ai] >= 12) continue;
           const m = chordNotes[ai % chordNotes.length] + (ai >= 4 ? 12 : 0);
-          addSynthVoice(bufs, stepTime(b, arpSteps[ai]), stepSec * 1.65, midiToFreq(m), 0.21 * energy, -0.52 + (ai % 3) * 0.52, 'pluckSynth', { cutoffHz: filterOpen, sidechain: !isBridge, revSend: 0.30, delSend: 0.24, rand, width: 0.85 });
+          addSynthVoice(bufs, stepTime(b, arpSteps[ai]), stepSec * 1.65, midiToFreq(m), 0.23 * energy, -0.52 + (ai % 3) * 0.52, 'pluckSynth', { cutoffHz: filterOpen, sidechain: !isBridge, revSend: 0.30, delSend: 0.24, rand, width: 0.85 });
         }
         const padNotes = isBridge ? chordNotes : chordNotes.slice(0, 2);
         padNotes.forEach((m, idx) => {
-          addSynthVoice(bufs, stepTime(b, 0), beatSec * (isLastBridgeBar ? 2.95 : 3.9), midiToFreq(m), (isBridge ? 0.17 : 0.13) * energy, -0.60 + (padNotes.length > 1 ? (idx / (padNotes.length - 1)) * 1.2 : 0.60), 'warmPad', { cutoffHz: filterOpen * 0.82, sidechain: !isBridge, revSend: 0.32, delSend: 0, rand, width: 0.88 });
+          addSynthVoice(bufs, stepTime(b, 0), beatSec * (isLastBridgeBar ? 2.95 : 3.9), midiToFreq(m), (isBridge ? 0.18 : 0.14) * energy, -0.60 + (padNotes.length > 1 ? (idx / (padNotes.length - 1)) * 1.2 : 0.60), 'warmPad', { cutoffHz: filterOpen * 0.82, sidechain: !isBridge, revSend: 0.32, delSend: 0, rand, width: 0.88 });
         });
       }
 
     } else if (st === 'house') {
-      const padCutoff = isChorus ? 2400 : isBridge ? 1250 : 600 + (barInSec / secLen) * 1200;
+      const padCutoff = isChorus ? 2600 : isBridge ? 1350 : 700 + (barInSec / secLen) * 1300;
       chordNotes.slice(0, 3).forEach((m, idx) => {
-        addSynthVoice(bufs, stepTime(b, 0), beatSec * 3.9, midiToFreq(m), 0.10 * energy, -0.58 + idx * 0.58, 'warmPad', { cutoffHz: padCutoff, sidechain: true, revSend: 0.34, delSend: 0, rand, width: 0.88 });
+        addSynthVoice(bufs, stepTime(b, 0), beatSec * 3.9, midiToFreq(m), 0.11 * energy, -0.58 + idx * 0.58, 'warmPad', { cutoffHz: padCutoff, sidechain: true, revSend: 0.34, delSend: 0, rand, width: 0.88 });
       });
       const pianoSteps = isChorus ? [0, 3, 6, 10, 14] : isIntro ? [0, 6] : [0, 6, 10];
       for (const s of pianoSteps) {
         chordNotes.forEach((m, idx) => {
-          addPianoNote(bufs, stepTime(b, s), stepSec * 2.1, midiToFreq(m), 0.15 * energy, -0.42 + idx * 0.28, 'housePiano', 0.28, 0.18, rand);
+          addPianoNote(bufs, stepTime(b, s), stepSec * 2.1, midiToFreq(m), 0.18 * energy, -0.42 + idx * 0.28, 'housePiano', 0.28, 0.18, rand);
         });
       }
 
@@ -3303,19 +3580,19 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
       const pSteps = isChorus ? [0, 4, 8, 12] : [0, 3, 6, 8, 12];
       for (const s of pSteps) {
         chordNotes.forEach((m, idx) => {
-          addPianoNote(bufs, stepTime(b, s, 2) + idx * 80, beatSec * 1.15, midiToFreq(m), 0.16 * energy, -0.40 + idx * 0.40, 'grand', 0.26, 0.08, rand);
+          addPianoNote(bufs, stepTime(b, s, 2) + idx * 80, beatSec * 1.15, midiToFreq(m), 0.17 * energy, -0.40 + idx * 0.40, 'grand', 0.26, 0.08, rand);
         });
       }
       if (isVerse || isBridge) {
         const gSteps = [0, 3, 6, 10, 14];
         for (let gi = 0; gi < gSteps.length; gi++) {
           const m = chordNotes[gi % chordNotes.length] + 12;
-          addGuitarNote(bufs, stepTime(b, gSteps[gi], 2), stepSec * 1.65, midiToFreq(m), 0.17 * energy, rand, 0.48, 'twang', { targetBus: 'ac', delSend: 0.20, stereoOffsetMs: 10 });
+          addGuitarNote(bufs, stepTime(b, gSteps[gi], 2), stepSec * 1.65, midiToFreq(m), 0.19 * energy, rand, 0.48, 'twang', { targetBus: 'ac', delSend: 0.20, stereoOffsetMs: 10 });
         }
       }
       if (isChorus) {
         chordNotes.forEach((m, idx) => {
-          addSynthVoice(bufs, stepTime(b, 0), beatSec * 3.9, midiToFreq(m), 0.13 * energy, -0.62 + idx * 0.62, 'supersaw', { cutoffHz: 3500, sidechain: true, revSend: 0.30, delSend: 0.14, rand, width: 0.88 });
+          addSynthVoice(bufs, stepTime(b, 0), beatSec * 3.9, midiToFreq(m), 0.15 * energy, -0.62 + idx * 0.62, 'supersaw', { cutoffHz: 4200, sidechain: true, revSend: 0.30, delSend: 0.14, rand, width: 0.88 });
         });
       }
 
@@ -3347,9 +3624,12 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
 
     if (leadActive) {
       const mData = isChorus ? melodyChorus : isBridge ? melodyBridge : melodyVerse;
+      const cycleIdx = Math.floor(barInSec / mData.cycleBars);
       const cycleBar = barInSec % mData.cycleBars;
       const startStep = cycleBar * 16;
       const endStep = startStep + 16;
+      // Add subtle dynamic/octave variation across repeated 4-bar chorus cycles
+      const liftOct = isChorus && cycleIdx === 2 && (st === 'edm' || st === 'pop' || st === 'classical' || st === 'folk') ? 12 : 0;
 
       for (const ev of mData.events) {
         if (ev.step < startStep || ev.step >= endStep) continue;
@@ -3359,23 +3639,24 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
 
         const t = stepTime(b, s, isAcoustic ? 2.2 : 0);
         const dur = ev.durSteps * stepSec;
-        const freq = midiToFreq(ev.midi);
-        const gFreq = ev.glideFrom ? midiToFreq(ev.glideFrom) : 0;
-        const velAmp = ev.vel * energy;
+        const noteMidi = liftOct && ev.midi + liftOct <= 88 ? ev.midi + liftOct : ev.midi;
+        const freq = midiToFreq(noteMidi);
+        const gFreq = ev.glideFrom ? midiToFreq(ev.glideFrom + (liftOct && ev.midi + liftOct <= 88 ? liftOct : 0)) : 0;
+        const velAmp = ev.vel * energy * (cycleIdx === 1 && isChorus ? 1.05 : 1.0);
 
         if (st === 'classical') {
-          addStringNote(bufs, t, dur, freq, 0.28 * velAmp, 0.28, rand, 'soloViolin');
+          addStringNote(bufs, t, dur, freq, 0.30 * velAmp, 0.24, rand, 'soloViolin');
         } else if (st === 'folk') {
           if (ev.ornament && ev.ornMidi > 0) {
-            addWindOrBrass(bufs, t - 0.028 * SR, 0.030, midiToFreq(ev.ornMidi), 0.11 * velAmp, 0.18, 'whistle', rand, 0.24, 0.06);
+            addWindOrBrass(bufs, t - 0.028 * SR, 0.030, midiToFreq(ev.ornMidi + (liftOct && ev.ornMidi + liftOct <= 88 ? liftOct : 0)), 0.13 * velAmp, 0.10, 'whistle', rand, 0.24, 0.06);
           }
-          addWindOrBrass(bufs, t, dur, freq, 0.24 * velAmp, 0.18, 'whistle', rand, 0.30, 0.10, gFreq);
+          addWindOrBrass(bufs, t, dur, freq, 0.28 * velAmp, 0.10, 'whistle', rand, 0.30, 0.10, gFreq);
         } else if (st === 'jazz') {
           const jInst = isBridge ? 'vibe' : 'sax';
-          addWindOrBrass(bufs, t, dur, freq, (jInst === 'vibe' ? 0.27 : 0.26) * velAmp, -0.18, jInst, rand, 0.28, 0.10, gFreq);
+          addWindOrBrass(bufs, t, dur, freq, (jInst === 'vibe' ? 0.30 : 0.30) * velAmp, -0.14, jInst, rand, 0.28, 0.10, gFreq);
         } else if (st === 'country') {
-          const startFreq = ev.bendSemis ? midiToFreq(ev.midi - ev.bendSemis) : freq;
-          addGuitarNote(bufs, t, Math.max(beatSec * 0.75, dur), startFreq, (isBridge ? 0.21 : 0.24) * velAmp, rand, 0.22, 'twang', {
+          const startFreq = ev.bendSemis ? midiToFreq(noteMidi - ev.bendSemis) : freq;
+          addGuitarNote(bufs, t, Math.max(beatSec * 0.75, dur), startFreq, (isBridge ? 0.28 : 0.32) * velAmp, rand, 0.18, 'twang', {
             targetBus: 'ac',
             revSend: 0.26,
             delSend: 0.14,
@@ -3386,7 +3667,7 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
             stereoOffsetMs: 7,
           });
         } else if (st === 'rock' || st === 'metal') {
-          const startFreq = ev.bendSemis ? midiToFreq(ev.midi - ev.bendSemis) : freq;
+          const startFreq = ev.bendSemis ? midiToFreq(noteMidi - ev.bendSemis) : freq;
           addGuitarNote(bufs, t, Math.max(beatSec * 0.72, dur), startFreq, 0.22 * velAmp, rand, 0.10, 'distorted', {
             targetBus: 'gtrLead',
             bendSemis: ev.bendSemis,
@@ -3396,13 +3677,13 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
           });
         } else if (st === 'latin') {
           const lInst = isChorus ? 'brass' : 'marimba';
-          addWindOrBrass(bufs, t, dur, freq, (lInst === 'marimba' ? 0.26 : 0.22) * velAmp, 0.08, lInst, rand, 0.28, 0.12, gFreq);
+          addWindOrBrass(bufs, t, dur, freq, (lInst === 'marimba' ? 0.28 : 0.24) * velAmp, 0.08, lInst, rand, 0.28, 0.12, gFreq);
         } else if (st === 'house') {
-          addPianoNote(bufs, t, Math.max(beatSec * 0.8, dur), freq, 0.24 * velAmp, 0.22, 'rhodes', 0.30, 0.18, rand);
+          addPianoNote(bufs, t, Math.max(beatSec * 0.8, dur), freq, 0.26 * velAmp, 0.20, 'rhodes', 0.30, 0.18, rand);
         } else if (st === 'edm') {
           const lStyle = isChorus ? 'anthemLead' : 'pluckSynth';
-          addSynthVoice(bufs, t, Math.max(stepSec * 1.8, dur), freq, (isChorus ? 0.23 : 0.21) * velAmp, 0.08, lStyle, {
-            cutoffHz: isChorus ? 4300 : 3000,
+          addSynthVoice(bufs, t, Math.max(stepSec * 1.8, dur), freq, (isChorus ? 0.26 : 0.23) * velAmp, 0.08, lStyle, {
+            cutoffHz: isChorus ? 4800 : 3400,
             sidechain: isChorus,
             revSend: 0.36,
             delSend: 0.28,
@@ -3411,8 +3692,8 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
             width: 0.80,
           });
         } else {
-          addSynthVoice(bufs, t, Math.max(stepSec * 1.8, dur), freq, 0.24 * velAmp, 0.08, isChorus ? 'popLead' : 'pluckSynth', {
-            cutoffHz: isChorus ? 3900 : 2500,
+          addSynthVoice(bufs, t, Math.max(stepSec * 1.8, dur), freq, 0.27 * velAmp, 0.08, isChorus ? 'popLead' : 'pluckSynth', {
+            cutoffHz: isChorus ? 4500 : 2800,
             sidechain: isChorus,
             revSend: 0.34,
             delSend: 0.22,
@@ -3466,7 +3747,7 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
   applyStereoReverb(bufs, revRoom, revDamp, revWet);
 
   return {
-    samples: masterAndInterleave(bufs, -14.0),
+    samples: masterAndInterleave(bufs, -14.0, tailSec),
     durationSec: totalSec,
   };
 }

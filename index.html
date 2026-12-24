@@ -3,18 +3,26 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Generate a free 2-disc, 10-track synthesized test music album (MP3 CBR 256, FLAC, Opus, WAV) with custom tags and cover art — 100% locally in your browser." />
+  <meta property="og:title" content="Test Music Album Generator" />
+  <meta property="og:description" content="Free 2-disc, 10-track synthesized test album for Plex, Jellyfin, and music players. Runs 100% offline in your browser." />
+  <meta property="og:type" content="website" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' blob:; object-src 'none'; base-uri 'self';" />
   <title>Test Music Album Generator</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23111318'/%3E%3Ccircle cx='32' cy='32' r='23' fill='%23181c24' stroke='%23d95d1e' stroke-width='3'/%3E%3Ccircle cx='32' cy='32' r='16' fill='none' stroke='%232a303c' stroke-width='1.5'/%3E%3Ccircle cx='32' cy='32' r='9' fill='%23d95d1e'/%3E%3Ccircle cx='32' cy='32' r='3' fill='%23111318'/%3E%3C/svg%3E" />
   <style>
     :root {
+      color-scheme: dark;
       --bg: #111318;
       --panel: #191d24;
       --border: #2a303c;
+      --control-border: #434d5e;
       --text: #eef1f6;
       --muted: #9aa3b2;
       --accent: #d95d1e;
       --accent-hover: #ea7134;
       --ok: #34d399;
+      --warn: #fbbf24;
       --err: #f87171;
     }
     * { box-sizing: border-box; }
@@ -28,7 +36,7 @@
       padding: 2rem 1rem 3rem;
     }
     .container {
-      max-width: 920px;
+      max-width: 960px;
       margin: 0 auto;
     }
     header {
@@ -37,7 +45,7 @@
       justify-content: space-between;
       align-items: flex-end;
       gap: 1rem;
-      margin-bottom: 1.5rem;
+      margin-bottom: 1.25rem;
     }
     h1 {
       margin: 0;
@@ -55,8 +63,12 @@
       gap: 1.25rem;
       align-items: start;
     }
-    @media (max-width: 760px) {
+    @media (max-width: 780px) {
       .grid { grid-template-columns: 1fr; }
+    }
+    .stack {
+      display: grid;
+      gap: 1.25rem;
     }
     .card {
       background: var(--panel);
@@ -76,7 +88,25 @@
       aspect-ratio: 1;
       border-radius: 8px;
       background: #0d0f13;
-      border: 1px solid var(--border);
+      border: 1px solid var(--control-border);
+    }
+    .cover-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 0.5rem;
+      width: 100%;
+    }
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      font-size: 0.82rem;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .toggle-row input {
+      accent-color: var(--accent);
     }
     .hint {
       font-size: 0.82rem;
@@ -84,26 +114,32 @@
       margin: 0;
     }
     .section-title {
-      font-size: 0.85rem;
+      font-size: 0.82rem;
       text-transform: uppercase;
       letter-spacing: 0.06em;
       color: var(--muted);
       margin: 0 0 0.75rem;
+      font-weight: 600;
+    }
+    fieldset.format-group {
+      border: none;
+      margin: 0 0 1.25rem;
+      padding: 0;
+      min-width: 0;
     }
     .formats {
       display: grid;
       gap: 0.6rem;
-      margin-bottom: 1.25rem;
     }
     .format-opt {
       display: block;
       padding: 0.65rem 0.85rem;
-      border: 1px solid var(--border);
+      border: 1px solid var(--control-border);
       border-radius: 8px;
       cursor: pointer;
       transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
     }
-    .format-opt:hover { border-color: #424b5c; }
+    .format-opt:hover { border-color: #6b7689; }
     .format-opt input {
       position: absolute;
       opacity: 0;
@@ -121,13 +157,25 @@
       outline: 2px solid var(--accent-hover);
       outline-offset: 2px;
     }
-    .format-opt strong { display: block; font-size: 0.95rem; }
-    .format-opt span { display: block; font-size: 0.82rem; color: var(--muted); }
+    .format-opt-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 0.5rem;
+    }
+    .format-opt strong { font-size: 0.95rem; }
+    .format-opt .est-size {
+      font-size: 0.78rem;
+      color: var(--muted);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .format-opt span.desc { display: block; font-size: 0.82rem; color: var(--muted); margin-top: 0.15rem; }
     .fields {
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 0.75rem;
-      margin-bottom: 1.25rem;
+      margin-bottom: 0.6rem;
     }
     @media (max-width: 520px) {
       .fields { grid-template-columns: 1fr; }
@@ -143,16 +191,21 @@
     input[type="text"],
     input[type="number"] {
       background: #11141a;
-      border: 1px solid var(--border);
+      border: 1px solid var(--control-border);
       border-radius: 6px;
       padding: 0.5rem 0.65rem;
       color: var(--text);
       font-size: 0.92rem;
     }
-    input[type="text"]:focus,
-    input[type="number"]:focus {
-      outline: 1px solid var(--accent);
-      border-color: var(--accent);
+    input[type="text"]:focus-visible,
+    input[type="number"]:focus-visible,
+    button:focus-visible,
+    .toggle-row input:focus-visible {
+      outline: 2px solid var(--accent-hover);
+      outline-offset: 2px;
+    }
+    input[aria-invalid="true"] {
+      border-color: var(--err);
     }
     .seed-row {
       display: flex;
@@ -162,23 +215,37 @@
       flex: 1;
       min-width: 0;
     }
+    .field-msg {
+      margin: 0.2rem 0 0.75rem;
+      font-size: 0.8rem;
+      min-height: 1.1em;
+    }
     button.secondary {
       background: #11141a;
       color: var(--text);
-      border: 1px solid var(--border);
+      border: 1px solid var(--control-border);
       border-radius: 6px;
       padding: 0.5rem 0.75rem;
       font-size: 0.85rem;
       cursor: pointer;
       white-space: nowrap;
-      transition: border-color 0.15s;
+      transition: border-color 0.15s, background-color 0.15s;
     }
-    button.secondary:hover { border-color: var(--accent); }
+    button.secondary:hover:not(:disabled) { border-color: var(--accent); }
+    button.secondary:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.tiny {
+      padding: 0.25rem 0.55rem;
+      font-size: 0.78rem;
+    }
     .actions {
       display: flex;
       flex-wrap: wrap;
       gap: 0.75rem;
       align-items: center;
+      margin-top: 0.5rem;
+    }
+    .actions .hint {
+      flex-basis: 100%;
     }
     button.primary {
       background: var(--accent);
@@ -189,6 +256,7 @@
       font-weight: 600;
       font-size: 0.95rem;
       cursor: pointer;
+      transition: background-color 0.15s;
     }
     button.primary:hover:not(:disabled) { background: var(--accent-hover); }
     button.primary:disabled { opacity: 0.55; cursor: not-allowed; }
@@ -205,9 +273,11 @@
     .status-line {
       display: flex;
       justify-content: space-between;
+      gap: 0.75rem;
       font-size: 0.85rem;
       color: var(--muted);
       margin-top: 0.35rem;
+      font-variant-numeric: tabular-nums;
     }
     pre#log {
       margin: 0.85rem 0 0;
@@ -230,8 +300,67 @@
       font-size: 0.88rem;
     }
     .banner a { color: var(--accent-hover); }
+    .cli-box {
+      display: flex;
+      gap: 0.5rem;
+      align-items: stretch;
+      margin-top: 0.5rem;
+    }
+    .cli-box code {
+      flex: 1;
+      min-width: 0;
+      overflow-x: auto;
+      background: #0d1015;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.5rem 0.65rem;
+      font-size: 0.8rem;
+      color: #cbd5e1;
+      white-space: nowrap;
+    }
+    .disc-heading {
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--muted);
+      margin: 0.75rem 0 0.35rem;
+    }
+    .disc-heading:first-of-type { margin-top: 0; }
+    .track-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+    }
+    .track-table th,
+    .track-table td {
+      padding: 0.42rem 0.4rem;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: middle;
+    }
+    .track-table th {
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 0.76rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .track-table td.num,
+    .track-table th.num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .track-table tr:last-child td { border-bottom: none; }
+    .track-table-wrap { overflow-x: auto; }
     .error-text { color: var(--err); }
+    .warn-text { color: var(--warn); }
     .ok-text { color: var(--ok); }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
+    }
   </style>
 </head>
 <body>
@@ -239,497 +368,105 @@
     <header>
       <div>
         <h1>Test Music Album Generator</h1>
-        <p class="subtitle">2-Disc, 10-Track synthesized test album (MP3 V0, FLAC, Opus, WAV) — runs 100% in your browser.</p>
+        <p class="subtitle">2-Disc, 10-Track synthesized test album (MP3 CBR 256, FLAC, Opus, WAV) — 100% local &amp; offline-ready.</p>
       </div>
     </header>
 
     <div class="banner">
-      Don't want to wait for browser encoding? Grab pre-built <code>.zip</code> archives from
+      Don't want to wait for browser encoding? Grab pre-built <code>.zip</code> archives (with CLI MP3 V0) from
       <a href="https://github.com/bowuu/test-music-album/releases" target="_blank" rel="noopener">GitHub Releases</a>.
     </div>
 
-    <div id="fileProtocolWarn" class="banner error-text" style="display:none;">
+    <div id="fileProtocolWarn" class="banner error-text" hidden>
       This page was opened via <code>file://</code>. Browsers block ES module Web Workers over <code>file://</code>.
       Open the hosted GitHub Pages URL or serve this folder locally (e.g. <code>python -m http.server</code>).
     </div>
 
     <div class="grid">
-      <div class="card cover-wrap">
-        <canvas id="coverCanvas" width="1024" height="1024"></canvas>
-        <p class="hint" id="coverStatus">Rendering 1024×1024 cover art…</p>
+      <div class="stack">
+        <div class="card cover-wrap">
+          <canvas id="coverCanvas" width="1024" height="1024" role="img" aria-label="Generated album cover art preview: burnt-orange vinyl record labeled ALBUM ART"></canvas>
+          <p class="hint" id="coverStatus" aria-live="polite">Rendering 1024×1024 cover art…</p>
+          <label class="toggle-row">
+            <input type="checkbox" id="customCoverText" />
+            Show Album &amp; Artist on cover
+          </label>
+          <div class="cover-actions">
+            <button type="button" class="secondary tiny" id="downloadCoverBtn" disabled>Download cover.jpg</button>
+            <button type="button" class="secondary tiny" id="retryCoverBtn" hidden>Retry cover</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 class="section-title">CLI Equivalent</h2>
+          <p class="hint">Browser starts with a random seed; CLI defaults to <code>1337</code> and uses native <code>ffmpeg</code> V0 for MP3.</p>
+          <div class="cli-box">
+            <code id="cliCmd">node generate_album.mjs</code>
+            <button type="button" class="secondary tiny" id="copyCliBtn">Copy</button>
+          </div>
+        </div>
       </div>
 
-      <div class="card">
-        <h2 class="section-title">1. Output Format</h2>
-        <div class="formats" id="formatList"></div>
+      <div class="stack">
+        <div class="card">
+          <fieldset class="format-group">
+            <legend class="section-title">1. Output Format</legend>
+            <div class="formats" id="formatList"></div>
+          </fieldset>
 
-        <h2 class="section-title">2. Album Metadata</h2>
-        <div class="fields">
-          <label class="field">
-            Album
-            <input type="text" id="metaAlbum" />
-          </label>
-          <label class="field">
-            Artist
-            <input type="text" id="metaArtist" />
-          </label>
-          <label class="field">
-            Album Artist
-            <input type="text" id="metaAlbumArtist" />
-          </label>
-          <label class="field">
-            Year
-            <input type="text" id="metaYear" maxlength="16" placeholder="2026" />
-          </label>
-          <div class="field">
-            <label for="metaSeed">Variation Seed</label>
-            <div class="seed-row">
-              <input type="number" id="metaSeed" min="0" max="4294967295" step="1" />
-              <button type="button" class="secondary" id="rerollSeedBtn" title="Generate a new random seed">Re-roll</button>
+          <h2 class="section-title">2. Album Metadata</h2>
+          <div class="fields">
+            <label class="field">
+              Album
+              <input type="text" id="metaAlbum" autocomplete="off" />
+            </label>
+            <label class="field">
+              Artist
+              <input type="text" id="metaArtist" autocomplete="off" />
+            </label>
+            <label class="field">
+              Album Artist
+              <input type="text" id="metaAlbumArtist" autocomplete="off" />
+            </label>
+            <label class="field">
+              Year
+              <input type="text" id="metaYear" maxlength="16" placeholder="2026" autocomplete="off" />
+            </label>
+            <div class="field">
+              <label for="metaSeed">Variation Seed (0–4294967295)</label>
+              <div class="seed-row">
+                <input type="number" id="metaSeed" min="0" max="4294967295" step="1" />
+                <button type="button" class="secondary" id="rerollSeedBtn" title="Generate a new random seed">Re-roll</button>
+              </div>
             </div>
           </div>
-        </div>
+          <p class="field-msg" id="validationMsg" aria-live="polite"></p>
 
-        <div class="actions">
-          <button id="generateBtn" class="primary" disabled>Generate &amp; Download .zip</button>
-          <button id="cancelBtn" class="secondary" type="button" hidden>Cancel</button>
-          <span class="hint">MP3 (<code>lamejs</code> CBR 256) &amp; WAV (RIFF INFO) run instantly; FLAC/Opus download ~32 MB for <code>ffmpeg.wasm</code> on first run.</span>
-        </div>
-
-        <div class="progress-wrap" id="progressWrap">
-          <progress id="progressBar" value="0" max="100"></progress>
-          <div class="status-line">
-            <span id="statusText" aria-live="polite">Idle</span>
-            <span id="pctText">0%</span>
+          <div class="actions">
+            <button id="generateBtn" class="primary" disabled>Generate &amp; Download .zip</button>
+            <button id="cancelBtn" class="secondary" type="button" hidden>Cancel</button>
+            <span class="hint" id="formatHint">MP3 (vendored <code>lamejs</code> CBR 256) &amp; WAV (RIFF INFO) encode immediately; FLAC/Opus load vendored <code>ffmpeg.wasm</code> (~32 MB) on first run.</span>
           </div>
-          <pre id="log"></pre>
+
+          <div class="progress-wrap" id="progressWrap">
+            <progress id="progressBar" value="0" max="100" aria-labelledby="statusText"></progress>
+            <div class="status-line">
+              <span id="statusText" aria-live="polite">Idle</span>
+              <span id="pctText">0% · 0:00</span>
+            </div>
+            <pre id="log" role="log" aria-live="off"></pre>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 class="section-title">Tracklist &amp; 10s Preview</h2>
+          <p class="hint" style="margin-bottom:0.65rem;">Click <strong>Preview</strong> to synthesize and audition a 10-second excerpt using the current seed.</p>
+          <div class="track-table-wrap" id="tracklistWrap"></div>
         </div>
       </div>
     </div>
   </div>
 
-  <script type="module">
-    import {
-      ALBUM_META,
-      FORMATS,
-      TRACKS,
-      buildFfmpegTrackArgs,
-      encodeWav,
-      formatDuration,
-    } from './album_core.mjs';
-
-    if (location.protocol === 'file:') {
-      document.getElementById('fileProtocolWarn').style.display = 'block';
-    }
-
-    const coverCanvas = document.getElementById('coverCanvas');
-    const coverCtx = coverCanvas.getContext('2d');
-    const coverStatus = document.getElementById('coverStatus');
-    const formatList = document.getElementById('formatList');
-    const generateBtn = document.getElementById('generateBtn');
-    const cancelBtn = document.getElementById('cancelBtn');
-    const progressWrap = document.getElementById('progressWrap');
-    const progressBar = document.getElementById('progressBar');
-    const statusText = document.getElementById('statusText');
-    const pctText = document.getElementById('pctText');
-    const logEl = document.getElementById('log');
-
-    const metaAlbum = document.getElementById('metaAlbum');
-    const metaArtist = document.getElementById('metaArtist');
-    const metaAlbumArtist = document.getElementById('metaAlbumArtist');
-    const metaYear = document.getElementById('metaYear');
-    const metaSeed = document.getElementById('metaSeed');
-    const rerollSeedBtn = document.getElementById('rerollSeedBtn');
-
-    function randomSeed() {
-      const buf = new Uint32Array(1);
-      crypto.getRandomValues(buf);
-      return buf[0] % 1000000;
-    }
-
-    function parseSeedInput(raw) {
-      const trimmed = String(raw ?? '').trim();
-      if (!/^\d+$/.test(trimmed)) return randomSeed();
-      const n = Number(trimmed);
-      if (!Number.isSafeInteger(n) || n < 0 || n > 4294967295) return randomSeed();
-      return n >>> 0;
-    }
-
-    function sanitizePathPart(s, fallback) {
-      let clean = String(s || '')
-        .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
-        .replace(/^[.\s]+|[.\s]+$/g, '');
-      if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(clean)) {
-        clean = `_${clean}`;
-      }
-      return clean || fallback;
-    }
-
-    metaAlbum.value = ALBUM_META.album;
-    metaArtist.value = ALBUM_META.artist;
-    metaAlbumArtist.value = ALBUM_META.albumArtist;
-    metaYear.value = ALBUM_META.year;
-    metaSeed.value = String(randomSeed());
-
-    rerollSeedBtn.addEventListener('click', () => {
-      metaSeed.value = String(randomSeed());
-    });
-
-    const BROWSER_FORMAT_META = {
-      mp3: {
-        label: 'MP3 CBR 256 kbps',
-        description: '44.1 kHz stereo MP3 (lamejs CBR 256 in browser, ID3v2.3, embedded cover; CLI uses V0)',
-      },
-      opus: {
-        label: 'Opus 128 kbps',
-        description: '48 kHz stereo Opus at 128 kbps (FFmpeg native opus in browser, folder cover.jpg; CLI uses libopus)',
-      },
-      wav: {
-        label: 'WAV 16-bit (1411 kbps)',
-        description: '44.1 kHz 16-bit stereo PCM with RIFF INFO tags & folder cover.jpg',
-      },
-    };
-
-    for (const fmt of Object.values(FORMATS)) {
-      const uiMeta = BROWSER_FORMAT_META[fmt.id] || fmt;
-      const label = document.createElement('label');
-      label.className = 'format-opt';
-      const input = document.createElement('input');
-      input.type = 'radio';
-      input.name = 'format';
-      input.value = fmt.id;
-      if (fmt.id === 'mp3') input.checked = true;
-      const body = document.createElement('div');
-      const strong = document.createElement('strong');
-      strong.textContent = `${uiMeta.label} (.${fmt.ext})`;
-      const desc = document.createElement('span');
-      desc.textContent = uiMeta.description;
-      body.append(strong, desc);
-      label.append(input, body);
-      formatList.appendChild(label);
-    }
-
-    const MAX_LOG_LINES = 400;
-    let logLines = [];
-    let logFlushScheduled = false;
-    function resetLog() {
-      logLines = [];
-      logEl.textContent = '';
-    }
-    function appendLog(line) {
-      logLines.push(line);
-      if (logLines.length > MAX_LOG_LINES) logLines.splice(0, logLines.length - MAX_LOG_LINES);
-      if (!logFlushScheduled) {
-        logFlushScheduled = true;
-        requestAnimationFrame(() => {
-          logFlushScheduled = false;
-          logEl.textContent = logLines.join('\n');
-          logEl.scrollTop = logEl.scrollHeight;
-        });
-      }
-    }
-
-    function setProgress(pct, text) {
-      progressBar.value = pct;
-      pctText.textContent = `${Math.round(pct)}%`;
-      statusText.textContent = text;
-    }
-
-    function createWorkerClient() {
-      const w = new Worker('./synth.worker.js', { type: 'module' });
-      let nextId = 1;
-      const pending = new Map();
-      let dead = false;
-
-      const failAll = (err) => {
-        dead = true;
-        for (const p of pending.values()) p.reject(err);
-        pending.clear();
-      };
-
-      w.addEventListener('message', (e) => {
-        const data = e.data || {};
-        const entry = pending.get(data.id);
-        if (!entry) return;
-        pending.delete(data.id);
-        if (data.type === 'error') entry.reject(new Error(data.message));
-        else entry.resolve(data);
-      });
-      w.addEventListener('error', (err) => {
-        failAll(new Error(err.message || 'Worker error'));
-      });
-
-      return {
-        get isDead() { return dead; },
-        run(payload, transfer = [], signal = null) {
-          if (dead) return Promise.reject(new Error('Worker terminated'));
-          if (signal?.aborted) return Promise.reject(new DOMException('Cancelled', 'AbortError'));
-          const id = nextId++;
-          return new Promise((resolve, reject) => {
-            const onAbort = () => {
-              pending.delete(id);
-              reject(new DOMException('Cancelled', 'AbortError'));
-            };
-            if (signal) signal.addEventListener('abort', onAbort, { once: true });
-            pending.set(id, {
-              resolve: (val) => {
-                if (signal) signal.removeEventListener('abort', onAbort);
-                resolve(val);
-              },
-              reject: (err) => {
-                if (signal) signal.removeEventListener('abort', onAbort);
-                reject(err);
-              },
-            });
-            w.postMessage({ ...payload, id }, transfer);
-          });
-        },
-        terminate() {
-          failAll(new DOMException('Cancelled', 'AbortError'));
-          w.terminate();
-        },
-      };
-    }
-
-    let synthClient = createWorkerClient();
-    let mp3Client = null;
-    function getSynthClient() {
-      if (!synthClient || synthClient.isDead) synthClient = createWorkerClient();
-      return synthClient;
-    }
-    function getMp3Client() {
-      if (!mp3Client || mp3Client.isDead) mp3Client = createWorkerClient();
-      return mp3Client;
-    }
-
-    let coverJpegBytes = null;
-
-    // Render cover art preview on load
-    (async () => {
-      try {
-        const { buffer } = await getSynthClient().run({ type: 'cover' });
-        const imgData = new ImageData(new Uint8ClampedArray(buffer), 1024, 1024);
-        coverCtx.putImageData(imgData, 0, 0);
-        const blob = await new Promise((res) => coverCanvas.toBlob(res, 'image/jpeg', 0.92));
-        if (!blob) throw new Error('Failed to encode 1024×1024 cover JPEG.');
-        coverJpegBytes = new Uint8Array(await blob.arrayBuffer());
-        coverStatus.textContent = '1024×1024 cover.jpg ready';
-        generateBtn.disabled = false;
-      } catch (err) {
-        coverStatus.textContent = `Cover error: ${err.message}`;
-        coverStatus.classList.add('error-text');
-      }
-    })();
-
-    let ffmpegInstance = null;
-    async function getFFmpeg() {
-      if (ffmpegInstance) return ffmpegInstance;
-      appendLog('Loading ffmpeg.wasm (~32 MB on first load)…');
-      const { FFmpeg } = await import('./vendor/ffmpeg/index.js');
-      const ffmpeg = new FFmpeg();
-      ffmpeg.on('log', ({ type, message }) => {
-        if (type === 'fferr' && message.trim()) appendLog(`[ffmpeg] ${message}`);
-      });
-      const baseURL = new URL('./vendor/ffmpeg', window.location.href).href;
-      await ffmpeg.load({
-        coreURL: `${baseURL}/ffmpeg-core.js?v=0.12.10`,
-        wasmURL: `${baseURL}/ffmpeg-core.wasm?v=0.12.10`,
-      });
-      ffmpegInstance = ffmpeg;
-      appendLog('ffmpeg.wasm loaded.');
-      return ffmpeg;
-    }
-
-    let activeAbort = null;
-    cancelBtn.addEventListener('click', () => {
-      if (!activeAbort) return;
-      activeAbort.abort();
-      if (synthClient) { synthClient.terminate(); synthClient = null; }
-      if (mp3Client) { mp3Client.terminate(); mp3Client = null; }
-      if (ffmpegInstance) { ffmpegInstance.terminate(); ffmpegInstance = null; }
-    });
-
-    generateBtn.addEventListener('click', async () => {
-      const selectedEl = document.querySelector('input[name="format"]:checked');
-      if (!selectedEl) {
-        alert('Please select an output format.');
-        return;
-      }
-      const format = FORMATS[selectedEl.value];
-      if (!format) {
-        alert('Unsupported format selected.');
-        return;
-      }
-      const needsFfmpeg = format.id === 'flac' || format.id === 'opus';
-      const needsLame = format.id === 'mp3';
-
-      const albumMeta = {
-        ...ALBUM_META,
-        album: metaAlbum.value.trim() || ALBUM_META.album,
-        artist: metaArtist.value.trim() || ALBUM_META.artist,
-        albumArtist: metaAlbumArtist.value.trim() || ALBUM_META.albumArtist,
-        year: metaYear.value.trim() || ALBUM_META.year,
-      };
-
-      const seed = parseSeedInput(metaSeed.value);
-      metaSeed.value = String(seed);
-
-      const abort = new AbortController();
-      activeAbort = abort;
-      const { signal } = abort;
-
-      generateBtn.disabled = true;
-      cancelBtn.hidden = false;
-      progressWrap.classList.add('visible');
-      resetLog();
-      appendLog(`Using variation seed: ${seed}`);
-      setProgress(2, 'Initializing…');
-
-      let pendingSynth = null;
-      try {
-        const [{ Zip, ZipPassThrough }, ffmpeg] = await Promise.all([
-          import('https://esm.sh/fflate@0.8.2'),
-          needsFfmpeg ? getFFmpeg() : Promise.resolve(null),
-        ]);
-        if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
-        if (needsLame) appendLog('Using off-thread lamejs worker (CBR 256 kbps)…');
-
-        const artistDir = sanitizePathPart(albumMeta.artist, ALBUM_META.artist);
-        const albumDirName = `${sanitizePathPart(albumMeta.album, ALBUM_META.album)} (${sanitizePathPart(albumMeta.year, ALBUM_META.year)})`;
-        const folderPath = `${artistDir}/${albumDirName}`;
-
-        const zipChunks = [];
-        let zipStream;
-        const zipDone = new Promise((resolve, reject) => {
-          zipStream = new Zip((err, data, final) => {
-            if (err) reject(err);
-            else {
-              if (data && data.length) zipChunks.push(data);
-              if (final) resolve();
-            }
-          });
-        });
-        const addZipEntry = (entryName, bytes) => {
-          const entry = new ZipPassThrough(entryName);
-          zipStream.add(entry);
-          entry.push(bytes, true);
-        };
-        addZipEntry(`${folderPath}/cover.jpg`, coverJpegBytes);
-
-        if (ffmpeg) {
-          await ffmpeg.writeFile('cover.jpg', coverJpegBytes.slice());
-        }
-
-        const totalSteps = TRACKS.length;
-        const synth = getSynthClient();
-        pendingSynth = synth.run({ type: 'track', index: 0, seed }, [], signal);
-        pendingSynth.catch(() => {});
-
-        try {
-          for (let idx = 0; idx < totalSteps; idx++) {
-            if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
-            const tr = TRACKS[idx];
-            const numStr = String(tr.num).padStart(2, '0');
-            setProgress(((idx + 0.1) / totalSteps) * 94 + 3, `Synthesizing ${tr.title}…`);
-
-            const { buffer, durationSec } = await pendingSynth;
-            pendingSynth = null;
-            if (idx + 1 < totalSteps) {
-              pendingSynth = synth.run({ type: 'track', index: idx + 1, seed }, [], signal);
-              pendingSynth.catch(() => {});
-            }
-
-            const durStr = formatDuration(durationSec);
-            const fileName = `${tr.disc}-${numStr} - ${tr.title}.${format.ext}`;
-            setProgress(((idx + 0.55) / totalSteps) * 94 + 3, `Encoding ${fileName}…`);
-
-            let encoded;
-            if (format.ext === 'wav') {
-              encoded = encodeWav(new Float32Array(buffer), format.bitDepth, format.sampleRate, {
-                title: tr.title,
-                artist: albumMeta.artist,
-                album: albumMeta.album,
-                year: albumMeta.year,
-                genre: tr.genre,
-                trackNum: tr.num,
-              });
-            } else if (needsLame) {
-              const coverCopy = coverJpegBytes.slice().buffer;
-              const res = await getMp3Client().run(
-                { type: 'encodeMp3', buffer, track: tr, albumMeta, coverBuffer: coverCopy },
-                [buffer, coverCopy],
-                signal
-              );
-              encoded = new Uint8Array(res.buffer);
-            } else {
-              const outName = `out.${format.ext}`;
-              // libopus in prebuilt @ffmpeg/core WASM crashes with memory access out of bounds;
-              // use FFmpeg's built-in opus encoder in the browser while keeping libopus for CLI.
-              const browserFormat = format.id === 'opus'
-                ? { ...format, codecArgs: ['-c:a', 'opus', '-strict', '-2', '-b:a', '128k'] }
-                : format;
-              const args = buildFfmpegTrackArgs(tr, browserFormat, {
-                inputPath: 'input.f32',
-                coverInputPath: 'cover.jpg',
-                outputPath: outName,
-                albumMeta,
-                loudnorm: false,
-              });
-              try {
-                await ffmpeg.writeFile('input.f32', new Uint8Array(buffer));
-                const exitCode = await ffmpeg.exec(args);
-                if (exitCode !== 0) {
-                  throw new Error(`ffmpeg failed on ${fileName} (exit code ${exitCode})`);
-                }
-                encoded = await ffmpeg.readFile(outName);
-              } finally {
-                if (ffmpegInstance === ffmpeg) {
-                  await ffmpeg.deleteFile(outName).catch(() => {});
-                  await ffmpeg.deleteFile('input.f32').catch(() => {});
-                }
-              }
-            }
-
-            addZipEntry(`${folderPath}/${fileName}`, encoded);
-            encoded = null;
-            appendLog(`[${idx + 1}/${totalSteps}] ${fileName} (${durStr} | ${tr.genre})`);
-          }
-        } finally {
-          if (ffmpeg && ffmpegInstance === ffmpeg) {
-            await ffmpeg.deleteFile('cover.jpg').catch(() => {});
-          }
-        }
-
-        setProgress(98, 'Finalizing .zip archive…');
-        zipStream.end();
-        await zipDone;
-        const zipBlob = new Blob(zipChunks, { type: 'application/zip' });
-        const zipName = `test-music-album-${format.id}.zip`;
-        const url = URL.createObjectURL(zipBlob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = zipName;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
-
-        setProgress(100, `Done! Downloaded ${zipName}`);
-        appendLog(`\nComplete! Downloaded ${zipName}.`);
-      } catch (err) {
-        if (err?.name === 'AbortError') {
-          appendLog('\nCancelled.');
-          statusText.textContent = 'Cancelled.';
-        } else {
-          console.error(err);
-          const msg = err?.message || String(err);
-          appendLog(`\nError: ${msg}`);
-          statusText.textContent = `Error: ${msg}`;
-        }
-      } finally {
-        activeAbort = null;
-        cancelBtn.hidden = true;
-        generateBtn.disabled = !coverJpegBytes;
-      }
-    });
-  </script>
+  <script type="module" src="./app.js?v=2"></script>
 </body>
 </html>

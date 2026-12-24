@@ -3,29 +3,39 @@ import { SR, TRACKS, buildId3v23Tag, renderCoverPixels, synthesizeTrack } from '
 let lameEncoderPromise = null;
 async function getMp3Encoder() {
   if (!lameEncoderPromise) {
-    lameEncoderPromise = import('https://esm.sh/@breezystack/lamejs@1.2.7').then((m) => m.Mp3Encoder);
+    lameEncoderPromise = import('./vendor/lamejs/lamejs.js')
+      .then((m) => m.Mp3Encoder)
+      .catch((err) => {
+        lameEncoderPromise = null;
+        throw err;
+      });
   }
   return lameEncoderPromise;
 }
 
+const MP3_BLOCK_SIZE = 1152;
+const _mp3Left = new Int16Array(MP3_BLOCK_SIZE);
+const _mp3Right = new Int16Array(MP3_BLOCK_SIZE);
+
 function encodeMp3(interleavedFloat32, track, albumMeta, coverBytes, Mp3Encoder) {
   const n = interleavedFloat32.length / 2;
-  const left = new Int16Array(n);
-  const right = new Int16Array(n);
-  for (let i = 0; i < n; i++) {
-    const l = Math.max(-1, Math.min(1, interleavedFloat32[i * 2]));
-    const r = Math.max(-1, Math.min(1, interleavedFloat32[i * 2 + 1]));
-    left[i] = Math.round(l < 0 ? l * 32768 : l * 32767);
-    right[i] = Math.round(r < 0 ? r * 32768 : r * 32767);
-  }
-
   const encoder = new Mp3Encoder(2, SR, 256);
   const chunks = [buildId3v23Tag(track, albumMeta, coverBytes)];
-  const blockSize = 1152;
-  for (let i = 0; i < n; i += blockSize) {
+
+  for (let i = 0; i < n; i += MP3_BLOCK_SIZE) {
+    const count = Math.min(MP3_BLOCK_SIZE, n - i);
+    for (let j = 0; j < count; j++) {
+      const idx = (i + j) * 2;
+      let l = interleavedFloat32[idx];
+      let r = interleavedFloat32[idx + 1];
+      if (l > 1) l = 1; else if (l < -1) l = -1;
+      if (r > 1) r = 1; else if (r < -1) r = -1;
+      _mp3Left[j] = Math.round(l < 0 ? l * 32768 : l * 32767);
+      _mp3Right[j] = Math.round(r < 0 ? r * 32768 : r * 32767);
+    }
     const buf = encoder.encodeBuffer(
-      left.subarray(i, i + blockSize),
-      right.subarray(i, i + blockSize)
+      count === MP3_BLOCK_SIZE ? _mp3Left : _mp3Left.subarray(0, count),
+      count === MP3_BLOCK_SIZE ? _mp3Right : _mp3Right.subarray(0, count)
     );
     if (buf.length > 0) chunks.push(buf);
   }
@@ -50,6 +60,12 @@ self.onmessage = async (event) => {
     if (type === 'cover') {
       const rgba = renderCoverPixels(4);
       self.postMessage({ id, type: 'cover', buffer: rgba.buffer }, [rgba.buffer]);
+      return;
+    }
+
+    if (type === 'prefetchMp3') {
+      await getMp3Encoder();
+      self.postMessage({ id, type: 'prefetchMp3' });
       return;
     }
 

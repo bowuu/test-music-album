@@ -29,7 +29,7 @@ export class FFmpeg {
                 switch (type) {
                     case FFMessageType.LOAD:
                         this.loaded = true;
-                        this.#resolves[id](data);
+                        this.#resolves[id]?.(data);
                         break;
                     case FFMessageType.MOUNT:
                     case FFMessageType.UNMOUNT:
@@ -41,7 +41,7 @@ export class FFmpeg {
                     case FFMessageType.CREATE_DIR:
                     case FFMessageType.LIST_DIR:
                     case FFMessageType.DELETE_DIR:
-                        this.#resolves[id](data);
+                        this.#resolves[id]?.(data);
                         break;
                     case FFMessageType.LOG:
                         this.#logEventCallbacks.forEach((f) => f(data));
@@ -50,7 +50,7 @@ export class FFmpeg {
                         this.#progressEventCallbacks.forEach((f) => f(data));
                         break;
                     case FFMessageType.ERROR:
-                        this.#rejects[id](data);
+                        this.#rejects[id]?.(data);
                         break;
                 }
                 delete this.#resolves[id];
@@ -67,12 +67,29 @@ export class FFmpeg {
         }
         return new Promise((resolve, reject) => {
             const id = getMessageID();
+            let onAbort;
+            const cleanup = () => {
+                if (signal && onAbort) {
+                    signal.removeEventListener("abort", onAbort);
+                }
+            };
+            this.#resolves[id] = (val) => {
+                cleanup();
+                resolve(val);
+            };
+            this.#rejects[id] = (err) => {
+                cleanup();
+                reject(err);
+            };
+            if (signal) {
+                onAbort = () => {
+                    delete this.#resolves[id];
+                    delete this.#rejects[id];
+                    reject(new DOMException(`Message # ${id} was aborted`, "AbortError"));
+                };
+                signal.addEventListener("abort", onAbort, { once: true });
+            }
             this.#worker && this.#worker.postMessage({ id, type, data }, trans);
-            this.#resolves[id] = resolve;
-            this.#rejects[id] = reject;
-            signal?.addEventListener("abort", () => {
-                reject(new DOMException(`Message # ${id} was aborted`, "AbortError"));
-            }, { once: true });
         });
     };
     on(event, callback) {

@@ -10,8 +10,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
-      - run: node --test
+      - name: Syntax check all modules
+        run: |
+          node --check album_core.mjs
+          node --check generate_album.mjs
+          node --check synth.worker.js
+          node --check app.js
+      - name: Run unit & DSP regression tests
+        run: node --test
+      - name: CLI smoke tests
+        run: |
+          node generate_album.mjs --help > /dev/null
+          if node generate_album.mjs --seed -1 2>/dev/null; then exit 1; fi
+          if node generate_album.mjs --format invalid 2>/dev/null; then exit 1; fi
+          node generate_album.mjs --format wav --jobs 2 --out "${RUNNER_TEMP}/wav-smoke"
+          test -f "${RUNNER_TEMP}/wav-smoke/cover.jpg"
+          test "$(ls -1 "${RUNNER_TEMP}/wav-smoke/"*.wav | wc -l)" -eq 10

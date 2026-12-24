@@ -9,14 +9,55 @@ import {
   buildId3v23Tag,
   encodeWav,
   formatDuration,
+  measureLufsBS1770,
+  parseSeedInput,
   renderCoverPixels,
+  sanitizePathPart,
   synthesizeTrack,
 } from '../album_core.mjs';
+import { parseArgs, parseFormats } from '../generate_album.mjs';
 
 test('formatDuration rounds seconds cleanly', () => {
   assert.equal(formatDuration(89.67), '1:30');
   assert.equal(formatDuration(101.45), '1:41');
   assert.equal(formatDuration(59.9), '1:00');
+});
+
+test('sanitizePathPart handles traversal, illegal chars, dots, and Windows reserved names', () => {
+  assert.equal(sanitizePathPart('AC/DC: Live?', 'fallback'), 'AC_DC_ Live_');
+  assert.equal(sanitizePathPart('..', 'fallback'), 'fallback');
+  assert.equal(sanitizePathPart('  .hidden.  ', 'fallback'), 'hidden');
+  assert.equal(sanitizePathPart('CON', 'fallback'), '_CON');
+  assert.equal(sanitizePathPart('nul.txt', 'fallback'), '_nul.txt');
+  assert.equal(sanitizePathPart('', 'Artist Name'), 'Artist Name');
+});
+
+test('parseSeedInput validates strictly within uint32 range', () => {
+  assert.equal(parseSeedInput('0'), 0);
+  assert.equal(parseSeedInput('1337'), 1337);
+  assert.equal(parseSeedInput('4294967295'), 4294967295);
+  assert.equal(parseSeedInput('-1'), null);
+  assert.equal(parseSeedInput('4294967296'), null);
+  assert.equal(parseSeedInput('12.5'), null);
+  assert.equal(parseSeedInput('abc'), null);
+  assert.equal(parseSeedInput(''), null);
+});
+
+test('CLI parseFormats and parseArgs handle flags, hyphens, and albumArtist defaults', () => {
+  assert.deepEqual(parseFormats('mp3,flac,mp3').map((f) => f.id), ['mp3', 'flac']);
+  assert.deepEqual(parseFormats('all').map((f) => f.id), Object.keys(FORMATS));
+  assert.throws(() => parseFormats(''), /Empty format/);
+  assert.throws(() => parseFormats('ogg'), /Unsupported format/);
+
+  const parsed = parseArgs(['--artist', '-The Band', '--album', 'Live 2026', '--seed', '42', '-f', 'wav']);
+  assert.equal(parsed.albumMeta.artist, '-The Band');
+  assert.equal(parsed.albumMeta.albumArtist, '-The Band');
+  assert.equal(parsed.albumMeta.album, 'Live 2026');
+  assert.equal(parsed.seed, 42);
+  assert.equal(parsed.formats[0].id, 'wav');
+
+  assert.throws(() => parseArgs(['--seed', '-1']), /Invalid value for --seed/);
+  assert.throws(() => parseArgs(['--jobs', '0']), /Invalid value for --jobs/);
 });
 
 test('renderCoverPixels returns valid RGB and RGBA buffers', () => {
@@ -28,12 +69,12 @@ test('renderCoverPixels returns valid RGB and RGBA buffers', () => {
   assert.ok(rgb.some((v) => v > 100));
 });
 
-test('encodeWav produces valid 16-bit and 24-bit headers with optional RIFF INFO tags', () => {
+test('encodeWav produces valid 16-bit and 24-bit headers with edge-case RIFF INFO tags', () => {
   const pcm = new Float32Array([0, 1.5, -1.5, 0.25]);
   const w16 = encodeWav(pcm, 16, SR, {
-    title: 'Test',
-    artist: 'Art',
-    album: 'Alb',
+    title: 'Café',
+    artist: 'Björk',
+    album: 'A',
     year: '2026',
     genre: 'Pop',
     trackNum: 1,
@@ -50,11 +91,19 @@ test('encodeWav produces valid 16-bit and 24-bit headers with optional RIFF INFO
 
   const w24 = encodeWav(pcm, 24, SR);
   assert.equal(w24.length, 44 + pcm.length * 3);
+
+  const wEmpty = encodeWav(new Float32Array(0), 16, SR, null);
+  assert.equal(wEmpty.length, 44);
+  assert.equal(new DataView(wEmpty.buffer).getUint32(40, true), 0);
 });
 
-test('buildId3v23Tag writes valid header, syncsafe size, and APIC frame', () => {
+test('buildId3v23Tag writes valid header, syncsafe size, TYER/TDAT, Unicode, and APIC', () => {
   const fakeJpg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
-  const tag = buildId3v23Tag(TRACKS[0], ALBUM_META, fakeJpg);
+  const tag = buildId3v23Tag(
+    { ...TRACKS[0], title: 'Song 🎵' },
+    { ...ALBUM_META, album: 'Café', year: '2026-05-19' },
+    fakeJpg
+  );
   assert.equal(String.fromCharCode(tag[0], tag[1], tag[2]), 'ID3');
   assert.equal(tag[3], 3);
   assert.equal(tag[4], 0);
@@ -62,10 +111,17 @@ test('buildId3v23Tag writes valid header, syncsafe size, and APIC frame', () => 
   assert.equal(bodySize + 10, tag.length);
   const tagText = new TextDecoder('latin1').decode(tag);
   assert.ok(tagText.includes('TIT2'));
+  assert.ok(tagText.includes('TYER'));
+  assert.ok(tagText.includes('TDAT'));
   assert.ok(tagText.includes('APIC'));
+
+  const noYearTag = buildId3v23Tag(TRACKS[0], { ...ALBUM_META, year: 'unknown' }, null);
+  const noYearText = new TextDecoder('latin1').decode(noYearTag);
+  assert.ok(!noYearText.includes('TYER'));
+  assert.ok(!noYearText.includes('APIC'));
 });
 
-test('buildFfmpegTrackArgs handles tag styles, cover mapping, and optional loudnorm', () => {
+test('buildFfmpegTrackArgs handles tag styles, cover mapping, custom meta, and optional loudnorm', () => {
   const mp3Args = buildFfmpegTrackArgs(TRACKS[0], FORMATS.mp3, {
     inputPath: 'in.f32',
     coverInputPath: 'cover.jpg',
@@ -79,40 +135,63 @@ test('buildFfmpegTrackArgs handles tag styles, cover mapping, and optional loudn
     inputPath: 'in.f32',
     coverInputPath: 'cover.jpg',
     outputPath: 'out.opus',
+    albumMeta: { ...ALBUM_META, artist: 'Custom' },
     loudnorm: true,
   });
   assert.ok(!opusArgs.includes('1:v:0'));
   assert.ok(opusArgs.includes('tracktotal=5'));
+  assert.ok(opusArgs.includes('artist=Custom'));
   assert.ok(opusArgs.includes('loudnorm=I=-14:TP=-1.0:LRA=11,aresample=48000'));
+
+  const flacArgs = buildFfmpegTrackArgs(TRACKS[0], FORMATS.flac, {
+    inputPath: 'in.f32',
+    coverInputPath: 'cover.jpg',
+    outputPath: 'out.flac',
+  });
+  assert.ok(flacArgs.includes('1:v:0'));
+  assert.ok(flacArgs.includes('disctotal=2'));
 });
 
-test('synthesizeTrack invariants and determinism across all 10 tracks', () => {
+test('synthesizeTrack invariants, BS.1770 LUFS accuracy, seed variation, and determinism', () => {
   const first = synthesizeTrack(TRACKS[9], 9, 1337).samples;
   const repeat = synthesizeTrack(TRACKS[9], 9, 1337).samples;
+  const alt = synthesizeTrack(TRACKS[9], 9, 2026).samples;
   assert.equal(first.length, repeat.length);
+  let altDiffs = 0;
   for (let i = 0; i < first.length; i += 257) {
     assert.equal(first[i], repeat[i]);
+    if (first[i] !== alt[i]) altDiffs++;
   }
+  assert.ok(altDiffs > 100, 'different seeds should produce different audio');
 
   for (let i = 0; i < TRACKS.length; i++) {
     const tr = TRACKS[i];
     const { samples, durationSec } = synthesizeTrack(tr, i, 1337);
     assert.ok(durationSec >= 85 && durationSec <= 103, `${tr.title} duration ${durationSec}`);
+    const frames = samples.length / 2;
     let peak = 0;
     let sumL = 0;
     let sumR = 0;
-    for (let j = 0; j < samples.length; j += 2) {
-      const l = samples[j];
-      const r = samples[j + 1];
+    let sqL = 0;
+    let sqR = 0;
+    for (let j = 0; j < frames; j++) {
+      const l = samples[j * 2];
+      const r = samples[j * 2 + 1];
       assert.ok(Number.isFinite(l) && Number.isFinite(r), `${tr.title} non-finite sample`);
       const a = Math.max(Math.abs(l), Math.abs(r));
       if (a > peak) peak = a;
       sumL += l;
       sumR += r;
+      sqL += l * l;
+      sqR += r * r;
     }
-    const frames = samples.length / 2;
-    assert.ok(peak > 0.2 && peak <= 0.94, `${tr.title} peak ${peak}`);
+    const lufs = measureLufsBS1770(null, null, frames, samples);
+    const lrDb = Math.abs(20 * Math.log10((Math.sqrt(sqL / frames) + 1e-12) / (Math.sqrt(sqR / frames) + 1e-12)));
+    assert.ok(Math.abs(lufs + 14.0) <= 0.25, `${tr.title} LUFS ${lufs.toFixed(2)} out of range`);
+    assert.ok(peak > 0.2 && peak <= 0.86, `${tr.title} peak ${peak}`);
+    assert.ok(lrDb < 0.5, `${tr.title} L/R imbalance ${lrDb.toFixed(2)} dB`);
     assert.ok(Math.abs(sumL / frames) < 0.001, `${tr.title} DC L`);
     assert.ok(Math.abs(sumR / frames) < 0.001, `${tr.title} DC R`);
+    assert.ok(Math.abs(samples[samples.length - 1]) < 1e-4, `${tr.title} non-silent tail`);
   }
 });

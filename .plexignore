@@ -1,6 +1,7 @@
 # Ignore generator scripts, web app, docs, and temporary files
 generate_album.mjs
 album_core.mjs
+app.js
 index.html
 vendor/
 *.wasm
