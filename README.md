@@ -52,7 +52,7 @@ node generate_album.mjs --format flac --regen-cover --out ./output
 node generate_album.mjs --help
 ```
 
-Track synthesis runs in parallel worker threads (`--jobs`, synthesis capped at 4 workers), freshly synthesized PCM is normalized with exact ITU-R BS.1770-4 K-weighting + two-pass trim to `-14.0 LUFS` (peak ceiling `-1.41 dBFS`, PCM true peak `≤ -1.0 dBTP`; lossy encoders like MP3/Opus can introduce slight inter-sample peak overshoot, and `--loudnorm` optionally enables FFmpeg's single-pass `loudnorm` filter), and running inside the repository root creates `.plexignore` if missing. Run regression tests with `node --test`.
+Track synthesis runs in parallel worker threads (`--jobs`, synthesis capped at 4 workers), freshly synthesized PCM is normalized with exact ITU-R BS.1770-4 K-weighting + two-pass trim to `-14.0 LUFS` (sample peak ceiling `-1.41 dBFS`; inter-sample true peaks on lossless PCM can reach around `-0.6 dBTP` on bright transients and lossy encoders like MP3/Opus can overshoot slightly, and `--loudnorm` optionally enables FFmpeg's single-pass `loudnorm` filter), and running inside the repository root creates `.plexignore` if missing. Run regression tests with `node --test`.
 
 ## License
 

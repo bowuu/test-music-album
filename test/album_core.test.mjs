@@ -16,7 +16,8 @@ import {
   sanitizePathPart,
   synthesizeTrack,
 } from '../album_core.mjs';
-import { parseArgs, parseFormats } from '../generate_album.mjs';
+import path from 'node:path';
+import { isInsideDir, parseArgs, parseFormats } from '../generate_album.mjs';
 
 test('formatDuration rounds seconds cleanly', () => {
   assert.equal(formatDuration(89.67), '1:30');
@@ -70,6 +71,24 @@ test('CLI parseFormats and parseArgs handle flags, hyphens, and albumArtist defa
 
   assert.throws(() => parseArgs(['--seed', '-1']), /Invalid value for --seed/);
   assert.throws(() => parseArgs(['--jobs', '0']), /Invalid value for --jobs/);
+  assert.throws(() => parseArgs(['--format=']), /Missing value for --format/);
+  assert.throws(() => parseArgs(['--jobs=0']), /Invalid value for --jobs/);
+  assert.throws(() => parseArgs(['--seed=4294967296']), /Invalid value for --seed/);
+
+  const explicitAa = parseArgs(['--artist', 'Solo', '--album-artist', 'Various Artists', '--out', './out']);
+  assert.equal(explicitAa.albumMeta.artist, 'Solo');
+  assert.equal(explicitAa.albumMeta.albumArtist, 'Various Artists');
+  assert.equal(explicitAa.outDir, './out');
+});
+
+test('isInsideDir prevents traversal while allowing names prefixed with dots', () => {
+  const root = path.resolve('repo-root');
+  assert.equal(isInsideDir(root, root), true);
+  assert.equal(isInsideDir(path.join(root, 'Artist', 'Album'), root), true);
+  assert.equal(isInsideDir(path.join(root, '..demo'), root), true);
+  assert.equal(isInsideDir(path.dirname(root), root), false);
+  assert.equal(isInsideDir(path.resolve('repo-root-sibling'), root), false);
+  assert.equal(isInsideDir(path.join(root, '..', 'escape'), root), false);
 });
 
 test('renderCoverPixels returns valid RGB and RGBA buffers', () => {
@@ -99,7 +118,28 @@ test('encodeWav produces valid 16-bit and 24-bit headers with edge-case RIFF INF
   assert.equal(v16.getUint32(40, true), pcm.length * 2);
   assert.equal(v16.getInt16(44 + 2, true), 32767);
   assert.equal(v16.getInt16(44 + 4, true), -32768);
-  assert.equal(dec.decode(w16.subarray(44 + pcm.length * 2, 44 + pcm.length * 2 + 4)), 'LIST');
+  const infoStart = 44 + pcm.length * 2;
+  assert.equal(dec.decode(w16.subarray(infoStart, infoStart + 4)), 'LIST');
+  assert.equal(dec.decode(w16.subarray(infoStart + 8, infoStart + 12)), 'INFO');
+  const expectedInfo = {
+    INAM: 'Café',
+    IART: 'Björk',
+    IPRD: 'A',
+    ICRD: '2026',
+    IGNR: 'Pop',
+    ITRK: '1',
+  };
+  let off = infoStart + 12;
+  const parsedInfo = {};
+  while (off < w16.length) {
+    const id = dec.decode(w16.subarray(off, off + 4));
+    const sz = v16.getUint32(off + 4, true);
+    assert.equal(w16[off + 8 + sz - 1], 0);
+    parsedInfo[id] = dec.decode(w16.subarray(off + 8, off + 8 + sz - 1));
+    off += 8 + sz + (sz & 1);
+  }
+  assert.equal(off, w16.length);
+  assert.deepEqual(parsedInfo, expectedInfo);
 
   const w24 = encodeWav(pcm, 24, SR);
   assert.equal(w24.length, 44 + pcm.length * 3);
@@ -124,11 +164,42 @@ test('buildId3v23Tag writes valid header, syncsafe size, TYER/TDAT, Unicode, and
   assert.equal(tag[4], 0);
   const bodySize = (tag[6] << 21) | (tag[7] << 14) | (tag[8] << 7) | tag[9];
   assert.equal(bodySize + 10, tag.length);
-  const tagText = new TextDecoder('latin1').decode(tag);
-  assert.ok(tagText.includes('TIT2'));
-  assert.ok(tagText.includes('TYER'));
-  assert.ok(tagText.includes('TDAT'));
-  assert.ok(tagText.includes('APIC'));
+  const utf16 = new TextDecoder('utf-16le');
+  const lat1 = new TextDecoder('latin1');
+  const parsedFrames = {};
+  let pos = 10;
+  while (pos < tag.length) {
+    const id = lat1.decode(tag.subarray(pos, pos + 4));
+    const sz = ((tag[pos + 4] << 24) | (tag[pos + 5] << 16) | (tag[pos + 6] << 8) | tag[pos + 7]) >>> 0;
+    if (id === 'APIC') {
+      assert.equal(tag[pos + 10], 0x00);
+      assert.equal(lat1.decode(tag.subarray(pos + 11, pos + 21)), 'image/jpeg');
+      assert.equal(tag[pos + 21], 0x00);
+      assert.equal(tag[pos + 22], 0x03);
+      assert.equal(tag[pos + 23], 0x00);
+      assert.deepEqual([...tag.subarray(pos + 24, pos + 10 + sz)], [...fakeJpg]);
+      parsedFrames.APIC = true;
+    } else {
+      assert.equal(tag[pos + 10], 0x01);
+      assert.equal(tag[pos + 11], 0xff);
+      assert.equal(tag[pos + 12], 0xfe);
+      parsedFrames[id] = utf16.decode(tag.subarray(pos + 13, pos + 10 + sz));
+    }
+    pos += 10 + sz;
+  }
+  assert.equal(pos, tag.length);
+  assert.deepEqual(parsedFrames, {
+    TIT2: 'Song 🎵',
+    TPE1: ALBUM_META.artist,
+    TPE2: ALBUM_META.albumArtist,
+    TALB: 'Café',
+    TYER: '2026',
+    TDAT: '1905',
+    TCON: TRACKS[0].genre,
+    TRCK: '1/5',
+    TPOS: '1/2',
+    APIC: true,
+  });
 
   const noYearTag = buildId3v23Tag(TRACKS[0], { ...ALBUM_META, year: 'unknown' }, null);
   const noYearText = new TextDecoder('latin1').decode(noYearTag);
