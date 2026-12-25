@@ -58,7 +58,9 @@ jobs:
             count="$(unzip -Z1 "${zip_out}" | grep -Ev '/$' | wc -l)"
             test "${count}" -eq 11
           done
-          ffprobe -v error -show_entries stream=codec_name,sample_rate,channels -of default=nw=1 "dist/all/${album_rel}/1-01 - Pop Track.mp3"
+          for fmt in mp3 flac opus wav; do
+            ffprobe -v error -show_entries stream=codec_name,sample_rate,channels -of default=nw=1 "dist/all/${album_rel}/1-01 - Pop Track.${fmt}"
+          done
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

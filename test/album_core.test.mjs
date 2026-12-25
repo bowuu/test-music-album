@@ -9,6 +9,7 @@ import {
   buildId3v23Tag,
   encodeWav,
   formatDuration,
+  isValidIsoDate,
   measureLufsBS1770,
   parseSeedInput,
   renderCoverPixels,
@@ -41,6 +42,17 @@ test('parseSeedInput validates strictly within uint32 range', () => {
   assert.equal(parseSeedInput('12.5'), null);
   assert.equal(parseSeedInput('abc'), null);
   assert.equal(parseSeedInput(''), null);
+});
+
+test('isValidIsoDate validates calendar dates strictly including leap years', () => {
+  assert.equal(isValidIsoDate('2026-05-19'), true);
+  assert.equal(isValidIsoDate('2024-02-29'), true);
+  assert.equal(isValidIsoDate('2026-02-29'), false);
+  assert.equal(isValidIsoDate('2026-13-45'), false);
+  assert.equal(isValidIsoDate('2026-04-31'), false);
+  assert.equal(isValidIsoDate('0050-01-01'), true);
+  assert.equal(isValidIsoDate('2026'), false);
+  assert.equal(isValidIsoDate(''), false);
 });
 
 test('CLI parseFormats and parseArgs handle flags, hyphens, and albumArtist defaults', () => {
@@ -95,6 +107,9 @@ test('encodeWav produces valid 16-bit and 24-bit headers with edge-case RIFF INF
   const wEmpty = encodeWav(new Float32Array(0), 16, SR, null);
   assert.equal(wEmpty.length, 44);
   assert.equal(new DataView(wEmpty.buffer).getUint32(40, true), 0);
+
+  assert.throws(() => encodeWav(pcm, 8, SR), RangeError);
+  assert.throws(() => encodeWav(pcm, 32, SR), RangeError);
 });
 
 test('buildId3v23Tag writes valid header, syncsafe size, TYER/TDAT, Unicode, and APIC', () => {
@@ -119,6 +134,16 @@ test('buildId3v23Tag writes valid header, syncsafe size, TYER/TDAT, Unicode, and
   const noYearText = new TextDecoder('latin1').decode(noYearTag);
   assert.ok(!noYearText.includes('TYER'));
   assert.ok(!noYearText.includes('APIC'));
+
+  const badDateTag = buildId3v23Tag(TRACKS[0], { ...ALBUM_META, year: '2026-13-45' }, null);
+  const badDateText = new TextDecoder('latin1').decode(badDateTag);
+  assert.ok(badDateText.includes('TYER'));
+  assert.ok(!badDateText.includes('TDAT'));
+
+  const leapDateTag = buildId3v23Tag(TRACKS[0], { ...ALBUM_META, year: '2024-02-29' }, null);
+  const leapDateText = new TextDecoder('latin1').decode(leapDateTag);
+  assert.ok(leapDateText.includes('TYER'));
+  assert.ok(leapDateText.includes('TDAT'));
 });
 
 test('buildFfmpegTrackArgs handles tag styles, cover mapping, custom meta, and optional loudnorm', () => {
@@ -193,5 +218,11 @@ test('synthesizeTrack invariants, BS.1770 LUFS accuracy, seed variation, and det
     assert.ok(Math.abs(sumL / frames) < 0.001, `${tr.title} DC L`);
     assert.ok(Math.abs(sumR / frames) < 0.001, `${tr.title} DC R`);
     assert.ok(Math.abs(samples[samples.length - 1]) < 1e-4, `${tr.title} non-silent tail`);
+    let openPeak = 0;
+    for (let j = 0; j < Math.floor(SR * 0.02) * 2; j++) {
+      const a = Math.abs(samples[j]);
+      if (a > openPeak) openPeak = a;
+    }
+    assert.ok(openPeak > 1e-4, `${tr.title} dropped bar-1 opening downbeat (peak ${openPeak})`);
   }
 });

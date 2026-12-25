@@ -59,7 +59,7 @@ function printHelp() {
 
 Options:
   -f, --format <name>     Output format: mp3, flac, opus, wav, all, or comma-separated (default: mp3)
-  -j, --jobs <n>          Concurrent synthesis/encode jobs (default: ${DEFAULT_JOBS})
+  -j, --jobs <n>          Concurrent synthesis/encode jobs (default: ${DEFAULT_JOBS}; synthesis capped at 4)
   -o, --out <dir>         Custom output album directory
   -s, --seed <n>          Variation seed (non-negative integer, default: 1337)
       --album <name>      Custom album tag (default: "${ALBUM_META.album}")
@@ -259,6 +259,13 @@ function createSemaphore(limit) {
   };
 }
 
+function isInsideDir(childPath, parentDir) {
+  const normChild = process.platform === 'win32' ? path.resolve(childPath).toLowerCase() : path.resolve(childPath);
+  const normParent = process.platform === 'win32' ? path.resolve(parentDir).toLowerCase() : path.resolve(parentDir);
+  const rel = path.relative(normParent, normChild);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
 function createSynthPool(size) {
   if (size <= 1) {
     return {
@@ -278,6 +285,25 @@ function createSynthPool(size) {
   let nextId = 1;
   let closed = false;
 
+  const removeFromIdle = (w) => {
+    const idx = idle.indexOf(w);
+    if (idx !== -1) idle.splice(idx, 1);
+  };
+
+  const failWorker = (w, err) => {
+    activeWorkers.delete(w);
+    removeFromIdle(w);
+    for (const [id, entry] of pending) {
+      if (entry.worker === w) {
+        pending.delete(id);
+        entry.reject(err);
+      }
+    }
+    if (activeWorkers.size === 0 && waiters.length > 0) {
+      while (waiters.length > 0) waiters.shift().reject(err);
+    }
+  };
+
   const spawnOne = () => {
     const w = new Worker(THIS_FILE, { workerData: { __albumSynthWorker: true } });
     activeWorkers.add(w);
@@ -295,17 +321,20 @@ function createSynthPool(size) {
           entry.reject(new Error(msg.error));
         }
       }
-      if (!closed) {
-        if (waiters.length > 0) waiters.shift()(w);
+      if (!closed && activeWorkers.has(w)) {
+        if (waiters.length > 0) waiters.shift().resolve(w);
         else idle.push(w);
       }
     });
     w.on('error', (err) => {
-      for (const [id, entry] of pending) {
-        if (entry.worker === w) {
-          pending.delete(id);
-          entry.reject(err);
-        }
+      failWorker(w, err);
+    });
+    w.on('exit', (code) => {
+      if (!closed) {
+        failWorker(w, new Error(`Synthesis worker exited unexpectedly (code ${code}).`));
+      } else {
+        activeWorkers.delete(w);
+        removeFromIdle(w);
       }
     });
     workers.push(w);
@@ -316,7 +345,8 @@ function createSynthPool(size) {
 
   const acquire = () => {
     if (idle.length > 0) return Promise.resolve(idle.pop());
-    return new Promise((resolve) => waiters.push(resolve));
+    if (activeWorkers.size === 0) return Promise.reject(new Error('All synthesis workers exited.'));
+    return new Promise((resolve, reject) => waiters.push({ resolve, reject }));
   };
 
   return {
@@ -331,6 +361,12 @@ function createSynthPool(size) {
     },
     async close() {
       closed = true;
+      const err = new Error('Synth pool closed');
+      while (waiters.length > 0) waiters.shift().reject(err);
+      for (const [id, entry] of pending) {
+        pending.delete(id);
+        entry.reject(err);
+      }
       await Promise.all(
         workers.map(async (w) => {
           activeWorkers.delete(w);
@@ -367,7 +403,10 @@ async function getWasmCore(projectRoot) {
       });
       core._recentLogs = logs;
       return core;
-    })();
+    })().catch((err) => {
+      wasmCorePromise = null;
+      throw err;
+    });
   }
   return wasmCorePromise;
 }
@@ -477,13 +516,13 @@ async function runFfmpegWasmAtomic(projectRoot, buildArgs, outPath, tmpPath, buf
       core._recentLogs.length = 0;
       const args = buildArgs(memIn, memCover, memOut);
       core.FS.writeFile(memIn, bytes);
-      // Cache cover.jpg inside WASM MEMFS across tracks instead of re-reading per encode
-      if (memCover && (!wasmHasCover || wasmCachedCoverPath !== coverHostPath)) {
-        core.FS.writeFile(memCover, fs.readFileSync(coverHostPath));
-        wasmCachedCoverPath = coverHostPath;
-        wasmHasCover = true;
-      }
       try {
+        // Cache cover.jpg inside WASM MEMFS across tracks instead of re-reading per encode
+        if (memCover && (!wasmHasCover || wasmCachedCoverPath !== coverHostPath)) {
+          core.FS.writeFile(memCover, fs.readFileSync(coverHostPath));
+          wasmCachedCoverPath = coverHostPath;
+          wasmHasCover = true;
+        }
         core.setTimeout(-1);
         core.exec(...args);
         const ret = core.ret;
@@ -609,7 +648,7 @@ async function main() {
   const artistDir = sanitizePathPart(albumMeta.artist, ALBUM_META.artist);
   const albumDirName = `${sanitizePathPart(albumMeta.album, ALBUM_META.album)} (${sanitizePathPart(albumMeta.year, ALBUM_META.year)})`;
   const defaultAlbumDir = path.resolve(projectRoot, artistDir, albumDirName);
-  if (!outDir && !defaultAlbumDir.startsWith(resolvedRoot + path.sep)) {
+  if (!outDir && !isInsideDir(defaultAlbumDir, resolvedRoot)) {
     throw new Error(`Resolved default output directory escapes repository root: ${defaultAlbumDir}`);
   }
   const albumDir = outDir ? path.resolve(outDir) : defaultAlbumDir;
@@ -624,7 +663,7 @@ async function main() {
   console.log(`Formats: ${formatSummary} | Jobs: ${jobs} | Seed: ${seed} | Encoder: ${backendLabel}${loudnorm ? ' | loudnorm: on' : ''}`);
 
   // 1. Create .plexignore when writing inside the repository root (preserve user customizations)
-  if ((albumDir === resolvedRoot || albumDir.startsWith(resolvedRoot + path.sep)) && !fs.existsSync(plexIgnorePath)) {
+  if (isInsideDir(albumDir, resolvedRoot) && !fs.existsSync(plexIgnorePath)) {
     const plexIgnoreContent = [
       '# Ignore generator scripts, web app, docs, and temporary files',
       'generate_album.mjs',
@@ -716,7 +755,12 @@ async function main() {
   console.log(`\nComplete! Generated ${totalTasks} track files at:\n${albumDir} (${totalTime}s)`);
 }
 
-const isMain = isMainThread && process.argv[1] && path.resolve(process.argv[1]) === THIS_FILE;
+const resolvedArg1 = process.argv[1] ? path.resolve(process.argv[1]) : '';
+const isMain = isMainThread && resolvedArg1 !== '' && (
+  process.platform === 'win32'
+    ? resolvedArg1.toLowerCase() === THIS_FILE.toLowerCase()
+    : resolvedArg1 === THIS_FILE
+);
 if (isMain) {
   let exiting = false;
   process.on('exit', cleanupTempFiles);

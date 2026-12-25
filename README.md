@@ -52,10 +52,10 @@ node generate_album.mjs --format flac --regen-cover --out ./output
 node generate_album.mjs --help
 ```
 
-Track synthesis runs in parallel worker threads (`--jobs`), all formats are normalized with exact ITU-R BS.1770-4 K-weighting + two-pass trim to `-14.0 LUFS` (peak ceiling `-1.41 dBFS`, true peak `≤ -1.0 dBTP`; `--loudnorm` optionally enables FFmpeg's single-pass `loudnorm` filter), and running inside the repository root creates `.plexignore` if missing. Run regression tests with `node --test`.
+Track synthesis runs in parallel worker threads (`--jobs`, synthesis capped at 4 workers), freshly synthesized PCM is normalized with exact ITU-R BS.1770-4 K-weighting + two-pass trim to `-14.0 LUFS` (peak ceiling `-1.41 dBFS`, PCM true peak `≤ -1.0 dBTP`; lossy encoders like MP3/Opus can introduce slight inter-sample peak overshoot, and `--loudnorm` optionally enables FFmpeg's single-pass `loudnorm` filter), and running inside the repository root creates `.plexignore` if missing. Run regression tests with `node --test`.
 
 ## License
 
 - **Code:** [MIT License](LICENSE)
 - **Generated Audio & Artwork:** Public domain under **CC0 1.0 Universal** — free to use anywhere with no attribution required.
-- **Vendored Browser Libraries:** `vendor/ffmpeg/` (`@ffmpeg/ffmpeg` / `@ffmpeg/core`), `vendor/fflate/` (MIT), and `vendor/lamejs/` (`@breezystack/lamejs`, LGPL-3.0).
+- **Vendored Browser Libraries:** `vendor/ffmpeg/` (`@ffmpeg/ffmpeg` MIT wrapper; `@ffmpeg/core` 0.12.10 compiled with `--enable-gpl`, GPL-2.0+), `vendor/fflate/` (MIT), and `vendor/lamejs/` (`@breezystack/lamejs`, LGPL-3.0).

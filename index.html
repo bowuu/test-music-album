@@ -59,22 +59,35 @@
     }
     .grid {
       display: grid;
-      grid-template-columns: 280px 1fr;
+      grid-template-columns: 280px minmax(0, 1fr);
       gap: 1.25rem;
       align-items: start;
     }
     @media (max-width: 780px) {
-      .grid { grid-template-columns: 1fr; }
+      .grid { grid-template-columns: minmax(0, 1fr); }
     }
     .stack {
       display: grid;
       gap: 1.25rem;
+      min-width: 0;
     }
     .card {
       background: var(--panel);
       border: 1px solid var(--border);
       border-radius: 12px;
       padding: 1.25rem;
+      min-width: 0;
+    }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
     }
     .cover-wrap {
       display: flex;
@@ -305,6 +318,7 @@
       gap: 0.5rem;
       align-items: stretch;
       margin-top: 0.5rem;
+      min-width: 0;
     }
     .cli-box code {
       flex: 1;
@@ -382,7 +396,7 @@
       Open the hosted GitHub Pages URL or serve this folder locally (e.g. <code>python -m http.server</code>).
     </div>
 
-    <div class="grid">
+    <main class="grid">
       <div class="stack">
         <div class="card cover-wrap">
           <canvas id="coverCanvas" width="1024" height="1024" role="img" aria-label="Generated album cover art preview: burnt-orange vinyl record labeled ALBUM ART"></canvas>
@@ -416,26 +430,26 @@
 
           <h2 class="section-title">2. Album Metadata</h2>
           <div class="fields">
-            <label class="field">
-              Album
+            <div class="field">
+              <label for="metaAlbum">Album</label>
               <input type="text" id="metaAlbum" autocomplete="off" />
-            </label>
-            <label class="field">
-              Artist
+            </div>
+            <div class="field">
+              <label for="metaArtist">Artist</label>
               <input type="text" id="metaArtist" autocomplete="off" />
-            </label>
-            <label class="field">
-              Album Artist
+            </div>
+            <div class="field">
+              <label for="metaAlbumArtist">Album Artist</label>
               <input type="text" id="metaAlbumArtist" autocomplete="off" />
-            </label>
-            <label class="field">
-              Year
-              <input type="text" id="metaYear" maxlength="16" placeholder="2026" autocomplete="off" />
-            </label>
+            </div>
+            <div class="field">
+              <label for="metaYear">Year</label>
+              <input type="text" id="metaYear" maxlength="16" placeholder="2026" autocomplete="off" aria-describedby="validationMsg" />
+            </div>
             <div class="field">
               <label for="metaSeed">Variation Seed (0–4294967295)</label>
               <div class="seed-row">
-                <input type="number" id="metaSeed" min="0" max="4294967295" step="1" />
+                <input type="number" id="metaSeed" min="0" max="4294967295" step="1" aria-describedby="validationMsg" />
                 <button type="button" class="secondary" id="rerollSeedBtn" title="Generate a new random seed">Re-roll</button>
               </div>
             </div>
@@ -464,9 +478,9 @@
           <div class="track-table-wrap" id="tracklistWrap"></div>
         </div>
       </div>
-    </div>
+    </main>
   </div>
 
-  <script type="module" src="./app.js?v=2"></script>
+  <script type="module" src="./app.js?v=3"></script>
 </body>
 </html>

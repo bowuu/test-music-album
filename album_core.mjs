@@ -119,6 +119,18 @@ export function parseSeedInput(raw) {
   return n >>> 0;
 }
 
+export function isValidIsoDate(raw) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(raw ?? '').trim());
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(0);
+  dt.setUTCFullYear(y, mo - 1, d);
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
 const midiToFreq = (m) => 440 * Math.pow(2, (m - 69) / 12);
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
@@ -255,6 +267,9 @@ function buildRiffInfoChunk(metadata) {
  * Pure-JS RIFF/WAVE encoder (16-bit or 24-bit signed little-endian PCM, optional RIFF INFO tags).
  */
 export function encodeWav(interleavedFloat32, bitDepth = 16, sampleRate = SR, metadata = null) {
+  if (bitDepth !== 16 && bitDepth !== 24) {
+    throw new RangeError(`Unsupported WAV bit depth: ${bitDepth}. Expected 16 or 24.`);
+  }
   const channels = 2;
   const bytesPerSample = bitDepth === 24 ? 3 : 2;
   const numSamples = interleavedFloat32.length;
@@ -347,10 +362,10 @@ export function buildId3v23Tag(track, albumMeta = ALBUM_META, coverJpegBytes = n
   pushText('TPE2', albumMeta.albumArtist);
   pushText('TALB', albumMeta.album);
   const yearStr = String(albumMeta.year ?? '').trim();
-  const fullDateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(yearStr);
-  if (fullDateMatch) {
-    pushText('TYER', fullDateMatch[1]);
-    pushText('TDAT', `${fullDateMatch[3]}${fullDateMatch[2]}`);
+  if (isValidIsoDate(yearStr)) {
+    const [, yyyy, mm, dd] = /^(\d{4})-(\d{2})-(\d{2})$/.exec(yearStr);
+    pushText('TYER', yyyy);
+    pushText('TDAT', `${dd}${mm}`);
   } else if (/^\d{4}$/.test(yearStr)) {
     pushText('TYER', yearStr);
   } else {
@@ -3126,7 +3141,7 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
       offset = stepSec * 0.06;
     }
     const jitter = jitterMs > 0 ? ((rand() * 2 - 1) * jitterMs * 0.001) : 0;
-    return ((bar * 16 + step) * stepSec + offset + jitter) * SR;
+    return Math.max(0, ((bar * 16 + step) * stepSec + offset + jitter) * SR);
   };
 
   const melRange =

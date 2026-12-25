@@ -6,9 +6,10 @@ import {
   buildFfmpegTrackArgs,
   encodeWav,
   formatDuration,
+  isValidIsoDate,
   parseSeedInput,
   sanitizePathPart,
-} from './album_core.mjs';
+} from './album_core.mjs?v=3';
 
 if (location.protocol === 'file:') {
   document.getElementById('fileProtocolWarn').hidden = false;
@@ -41,7 +42,7 @@ const metaYear = document.getElementById('metaYear');
 const metaSeed = document.getElementById('metaSeed');
 const rerollSeedBtn = document.getElementById('rerollSeedBtn');
 
-const WORKER_URL = './synth.worker.js?v=2';
+const WORKER_URL = './synth.worker.js?v=3';
 
 function randomSeed() {
   const buf = new Uint32Array(1);
@@ -56,7 +57,7 @@ function estimateDurationSec(tr) {
 }
 
 function quoteShellArg(s) {
-  const str = String(s);
+  const str = String(s).replace(/[\r\n]+/g, ' ');
   if (/^[a-zA-Z0-9._-]+$/.test(str)) return str;
   return `"${str.replace(/["\\$`]/g, '\\$&')}"`;
 }
@@ -147,7 +148,6 @@ function validateInputs() {
   const messages = [];
   let hasError = false;
   metaSeed.removeAttribute('aria-invalid');
-  metaYear.removeAttribute('aria-invalid');
 
   const parsedSeed = parseSeedInput(metaSeed.value);
   if (parsedSeed === null) {
@@ -158,8 +158,9 @@ function validateInputs() {
 
   const yearRaw = metaYear.value.trim();
   if (yearRaw && !/^\d{4}(-\d{2}-\d{2})?$/.test(yearRaw)) {
-    metaYear.setAttribute('aria-invalid', 'true');
     messages.push('ID3v2.3 TYER expects a 4-digit year (e.g. 2026) or YYYY-MM-DD.');
+  } else if (yearRaw && /^\d{4}-\d{2}-\d{2}$/.test(yearRaw) && !isValidIsoDate(yearRaw)) {
+    messages.push('Invalid calendar date; ID3v2.3 will write TYER only (skipping TDAT).');
   }
 
   if (messages.length > 0) {
@@ -181,7 +182,7 @@ function updateCliAndHints() {
   if (seed !== null && seed !== 1337) parts.push('--seed', String(seed));
   if (meta.album !== ALBUM_META.album) parts.push('--album', quoteShellArg(meta.album));
   if (meta.artist !== ALBUM_META.artist) parts.push('--artist', quoteShellArg(meta.artist));
-  if (meta.albumArtist !== meta.artist && meta.albumArtist !== ALBUM_META.albumArtist) {
+  if (meta.albumArtist !== meta.artist) {
     parts.push('--album-artist', quoteShellArg(meta.albumArtist));
   }
   if (meta.year !== ALBUM_META.year) parts.push('--year', quoteShellArg(meta.year));
@@ -210,6 +211,7 @@ rerollSeedBtn.addEventListener('click', () => {
 });
 copyCliBtn.addEventListener('click', async () => {
   try {
+    if (!navigator.clipboard?.writeText) throw new Error('Clipboard API unavailable');
     await navigator.clipboard.writeText(cliCmdEl.textContent);
     copyCliBtn.textContent = 'Copied!';
     setTimeout(() => { copyCliBtn.textContent = 'Copy'; }, 1500);
@@ -343,6 +345,7 @@ function getMp3Client() {
 // Cover rendering + optional custom text overlay
 let baseCoverImageData = null;
 let coverJpegBytes = null;
+let coverEncodeSeq = 0;
 
 function wrapAndDrawText(ctx, text, y, maxWidth, fontSize) {
   ctx.font = `700 ${fontSize}px system-ui, -apple-system, Segoe UI, Roboto, sans-serif`;
@@ -354,7 +357,8 @@ function wrapAndDrawText(ctx, text, y, maxWidth, fontSize) {
 }
 
 async function encodeCurrentCover() {
-  if (!baseCoverImageData) return;
+  if (!baseCoverImageData) return null;
+  const seq = ++coverEncodeSeq;
   coverCtx.putImageData(baseCoverImageData, 0, 0);
   if (customCoverText.checked) {
     const meta = getEffectiveMeta();
@@ -377,9 +381,22 @@ async function encodeCurrentCover() {
   }
   const blob = await new Promise((res) => coverCanvas.toBlob(res, 'image/jpeg', 0.92));
   if (!blob) throw new Error('Failed to encode 1024×1024 cover JPEG.');
-  coverJpegBytes = new Uint8Array(await blob.arrayBuffer());
-  downloadCoverBtn.disabled = false;
-  generateBtn.disabled = activeAbort !== null;
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (seq === coverEncodeSeq) {
+    coverJpegBytes = bytes;
+    downloadCoverBtn.disabled = false;
+    generateBtn.disabled = activeAbort !== null;
+    coverStatus.classList.remove('error-text');
+    coverStatus.textContent = '1024×1024 cover.jpg ready';
+  }
+  return bytes;
+}
+
+function handleCoverEncodeError(err) {
+  coverStatus.textContent = `Cover error: ${err?.message || String(err)}`;
+  coverStatus.classList.add('error-text');
+  retryCoverBtn.hidden = false;
+  if (!coverJpegBytes) generateBtn.disabled = true;
 }
 
 async function renderCover() {
@@ -391,21 +408,19 @@ async function renderCover() {
     const { buffer } = await getSynthClient().run({ type: 'cover' });
     baseCoverImageData = new ImageData(new Uint8ClampedArray(buffer), 1024, 1024);
     await encodeCurrentCover();
-    coverStatus.textContent = '1024×1024 cover.jpg ready';
   } catch (err) {
-    coverStatus.textContent = `Cover error: ${err.message}`;
-    coverStatus.classList.add('error-text');
-    retryCoverBtn.hidden = false;
-    generateBtn.disabled = true;
+    handleCoverEncodeError(err);
   }
 }
 
 retryCoverBtn.addEventListener('click', renderCover);
-customCoverText.addEventListener('change', () => { encodeCurrentCover().catch(() => {}); });
+customCoverText.addEventListener('change', () => {
+  encodeCurrentCover().catch(handleCoverEncodeError);
+});
 for (const el of [metaAlbum, metaArtist]) {
   el.addEventListener('input', () => {
     if (customCoverText.checked && baseCoverImageData) {
-      encodeCurrentCover().catch(() => {});
+      encodeCurrentCover().catch(handleCoverEncodeError);
     }
   });
 }
@@ -428,6 +443,11 @@ let previewSource = null;
 let previewBtnActive = null;
 let previewAbort = null;
 const previewCache = new Map();
+const previewButtons = [];
+
+function setPreviewButtonsDisabled(disabled) {
+  for (const b of previewButtons) b.disabled = disabled;
+}
 
 function stopPreview() {
   if (previewAbort) {
@@ -441,7 +461,7 @@ function stopPreview() {
   }
   if (previewBtnActive) {
     previewBtnActive.textContent = 'Preview';
-    previewBtnActive.disabled = false;
+    previewBtnActive.disabled = activeAbort !== null;
     previewBtnActive = null;
   }
 }
@@ -453,6 +473,24 @@ async function startPreview(trackIdx, btn) {
 
   const { valid, seed } = validateInputs();
   if (!valid) return;
+
+  // Create and resume AudioContext synchronously within the click gesture (Safari autoplay safety)
+  try {
+    if (!previewCtx) {
+      try {
+        previewCtx = new AudioContext({ sampleRate: SR });
+      } catch {
+        previewCtx = new AudioContext();
+      }
+    }
+    if (previewCtx.state === 'suspended') {
+      previewCtx.resume().catch(() => {});
+    }
+  } catch (err) {
+    btn.textContent = 'Error';
+    setTimeout(() => { if (previewBtnActive !== btn) btn.textContent = 'Preview'; }, 2000);
+    return;
+  }
 
   const abort = new AbortController();
   previewAbort = abort;
@@ -470,8 +508,8 @@ async function startPreview(trackIdx, btn) {
       previewCache.set(cacheKey, interleaved);
     }
 
-    if (!previewCtx) previewCtx = new AudioContext({ sampleRate: SR });
     if (previewCtx.state === 'suspended') await previewCtx.resume();
+    if (abort.signal.aborted) return;
 
     // Jump to ~18s (chorus entrance) for a representative 10s excerpt
     const totalFrames = interleaved.length / 2;
@@ -498,6 +536,8 @@ async function startPreview(trackIdx, btn) {
     };
     src.start();
   } catch (err) {
+    if (previewAbort === abort) previewAbort = null;
+    if (previewBtnActive === btn) previewBtnActive = null;
     if (err?.name !== 'AbortError') {
       btn.textContent = 'Error';
       setTimeout(() => { if (previewBtnActive !== btn) btn.textContent = 'Preview'; }, 2000);
@@ -514,7 +554,7 @@ function renderTracklist() {
 
     const table = document.createElement('table');
     table.className = 'track-table';
-    table.innerHTML = '<thead><tr><th>#</th><th>Title</th><th>Genre</th><th class="num">BPM</th><th class="num">Length</th><th class="num">Audio</th></tr></thead>';
+    table.innerHTML = `<caption class="sr-only">Disc ${disc} tracks</caption><thead><tr><th scope="col">#</th><th scope="col">Title</th><th scope="col">Genre</th><th scope="col" class="num">BPM</th><th scope="col" class="num">Length</th><th scope="col" class="num">Audio</th></tr></thead>`;
     const tbody = document.createElement('tbody');
 
     TRACKS.forEach((tr, idx) => {
@@ -540,6 +580,7 @@ function renderTracklist() {
       btn.textContent = 'Preview';
       btn.setAttribute('aria-label', `Preview 10 seconds of ${tr.title}`);
       btn.addEventListener('click', () => startPreview(idx, btn));
+      previewButtons.push(btn);
       actCell.appendChild(btn);
       row.append(numCell, titleCell, genreCell, bpmCell, durCell, actCell);
       tbody.appendChild(row);
@@ -598,6 +639,7 @@ cancelBtn.addEventListener('click', () => {
 });
 
 generateBtn.addEventListener('click', async () => {
+  if (activeAbort) return;
   stopPreview();
   const format = getSelectedFormat();
   if (!format) {
@@ -615,10 +657,6 @@ generateBtn.addEventListener('click', async () => {
   const needsLame = format.id === 'mp3';
   const albumMeta = getEffectiveMeta();
 
-  if (customCoverText.checked) {
-    await encodeCurrentCover();
-  }
-
   const abort = new AbortController();
   activeAbort = abort;
   const { signal } = abort;
@@ -626,6 +664,8 @@ generateBtn.addEventListener('click', async () => {
   generateBtn.disabled = true;
   generateBtn.textContent = 'Generating…';
   generateBtn.setAttribute('aria-busy', 'true');
+  setPreviewButtonsDisabled(true);
+  previewCache.clear();
   cancelBtn.hidden = false;
   progressWrap.classList.add('visible');
   resetLog();
@@ -635,6 +675,12 @@ generateBtn.addEventListener('click', async () => {
 
   let pendingSynth = null;
   try {
+    const runCoverBytes = customCoverText.checked
+      ? await encodeCurrentCover()
+      : coverJpegBytes;
+    if (!runCoverBytes) throw new Error('Cover art is not ready yet.');
+    if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+
     const [{ Zip, ZipPassThrough }, ffmpeg] = await Promise.all([
       import('./vendor/fflate/browser.js'),
       needsFfmpeg ? getFFmpeg(signal) : Promise.resolve(null),
@@ -663,10 +709,10 @@ generateBtn.addEventListener('click', async () => {
       zipStream.add(entry);
       entry.push(bytes, true);
     };
-    addZipEntry(`${folderPath}/cover.jpg`, coverJpegBytes);
+    addZipEntry(`${folderPath}/cover.jpg`, runCoverBytes);
 
-    if (ffmpeg) {
-      await ffmpeg.writeFile('cover.jpg', coverJpegBytes.slice());
+    if (ffmpeg && format.embedCover) {
+      await ffmpeg.writeFile('cover.jpg', runCoverBytes.slice());
     }
 
     const totalSteps = TRACKS.length;
@@ -703,7 +749,7 @@ generateBtn.addEventListener('click', async () => {
             trackNum: tr.num,
           });
         } else if (needsLame) {
-          const coverCopy = coverJpegBytes.slice().buffer;
+          const coverCopy = runCoverBytes.slice().buffer;
           const res = await getMp3Client().run(
             { type: 'encodeMp3', buffer, track: tr, albumMeta, coverBuffer: coverCopy },
             [buffer, coverCopy],
@@ -743,7 +789,7 @@ generateBtn.addEventListener('click', async () => {
         appendLog(`[${idx + 1}/${totalSteps}] ${fileName} (${durStr} | ${tr.genre})`);
       }
     } finally {
-      if (ffmpeg && ffmpegInstance === ffmpeg) {
+      if (ffmpeg && format.embedCover && ffmpegInstance === ffmpeg) {
         await ffmpeg.deleteFile('cover.jpg').catch(() => {});
       }
     }
@@ -765,10 +811,11 @@ generateBtn.addEventListener('click', async () => {
     setProgress(100, `Done! Downloaded ${zipName}`);
     appendLog(`\nComplete! Downloaded ${zipName}.`);
   } catch (err) {
-    if (err?.name === 'AbortError') {
+    if (err?.name === 'AbortError' || signal.aborted) {
       appendLog('\nCancelled.');
       setProgress(0, 'Cancelled.');
     } else {
+      abort.abort();
       console.error(err);
       const msg = err?.message || String(err);
       appendLog(`\nError: ${msg}`);
@@ -781,5 +828,6 @@ generateBtn.addEventListener('click', async () => {
     generateBtn.textContent = 'Generate & Download .zip';
     generateBtn.removeAttribute('aria-busy');
     generateBtn.disabled = !coverJpegBytes;
+    setPreviewButtonsDisabled(false);
   }
 });
