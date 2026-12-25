@@ -8,3 +8,6 @@ release-assets/
 *.tmp
 *.raw
 *.log
+
+# Local AI Agent Rules
+AGENTS.md
