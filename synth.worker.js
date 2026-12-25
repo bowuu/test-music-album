@@ -1,4 +1,4 @@
-import { SR, TRACKS, buildId3v23Tag, renderCoverPixels, synthesizeTrack } from './album_core.mjs?v=3';
+import { SR, TRACKS, buildId3v23Tag, renderCoverPixels, synthesizeTrack } from './album_core.mjs?v=4';
 
 let lameEncoderPromise = null;
 async function getMp3Encoder() {

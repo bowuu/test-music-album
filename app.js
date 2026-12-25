@@ -9,7 +9,7 @@ import {
   isValidIsoDate,
   parseSeedInput,
   sanitizePathPart,
-} from './album_core.mjs?v=3';
+} from './album_core.mjs?v=4';
 
 if (location.protocol === 'file:') {
   document.getElementById('fileProtocolWarn').hidden = false;
@@ -42,7 +42,7 @@ const metaYear = document.getElementById('metaYear');
 const metaSeed = document.getElementById('metaSeed');
 const rerollSeedBtn = document.getElementById('rerollSeedBtn');
 
-const WORKER_URL = './synth.worker.js?v=3';
+const WORKER_URL = './synth.worker.js?v=4';
 
 function randomSeed() {
   const buf = new Uint32Array(1);
@@ -209,15 +209,17 @@ rerollSeedBtn.addEventListener('click', () => {
   validateInputs();
   updateCliAndHints();
 });
+let copyResetTimer = null;
 copyCliBtn.addEventListener('click', async () => {
+  clearTimeout(copyResetTimer);
   try {
     if (!navigator.clipboard?.writeText) throw new Error('Clipboard API unavailable');
     await navigator.clipboard.writeText(cliCmdEl.textContent);
     copyCliBtn.textContent = 'Copied!';
-    setTimeout(() => { copyCliBtn.textContent = 'Copy'; }, 1500);
+    copyResetTimer = setTimeout(() => { copyCliBtn.textContent = 'Copy'; }, 1500);
   } catch {
     copyCliBtn.textContent = 'Copy failed';
-    setTimeout(() => { copyCliBtn.textContent = 'Copy'; }, 1500);
+    copyResetTimer = setTimeout(() => { copyCliBtn.textContent = 'Copy'; }, 1500);
   }
 });
 updateCliAndHints();
@@ -349,9 +351,12 @@ let coverEncodeSeq = 0;
 
 function wrapAndDrawText(ctx, text, y, maxWidth, fontSize) {
   ctx.font = `700 ${fontSize}px system-ui, -apple-system, Segoe UI, Roboto, sans-serif`;
+  const chars = Array.from(String(text));
+  let len = chars.length;
   let label = text;
-  while (ctx.measureText(label).width > maxWidth && label.length > 3) {
-    label = `${label.slice(0, -2)}…`;
+  while (ctx.measureText(label).width > maxWidth && len > 2) {
+    len -= 1;
+    label = `${chars.slice(0, len).join('')}…`;
   }
   ctx.fillText(label, 512, y);
 }
@@ -472,7 +477,10 @@ async function startPreview(trackIdx, btn) {
   if (wasSame || activeAbort) return;
 
   const { valid, seed } = validateInputs();
-  if (!valid) return;
+  if (!valid) {
+    metaSeed.focus();
+    return;
+  }
 
   // Create and resume AudioContext synchronously within the click gesture (Safari autoplay safety)
   try {

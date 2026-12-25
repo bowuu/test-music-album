@@ -145,6 +145,7 @@
       gap: 0.6rem;
     }
     .format-opt {
+      position: relative;
       display: block;
       padding: 0.65rem 0.85rem;
       border: 1px solid var(--control-border);
@@ -369,6 +370,26 @@
     .error-text { color: var(--err); }
     .warn-text { color: var(--warn); }
     .ok-text { color: var(--ok); }
+    a:focus-visible {
+      outline: 2px solid var(--accent-hover);
+      outline-offset: 2px;
+      border-radius: 2px;
+    }
+    footer.site-footer {
+      margin-top: 1.5rem;
+      padding-top: 1rem;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.78rem;
+      text-align: center;
+      line-height: 1.6;
+    }
+    footer.site-footer a {
+      color: var(--muted);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    footer.site-footer a:hover { color: var(--text); }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         transition-duration: 0.01ms !important;
@@ -479,8 +500,18 @@
         </div>
       </div>
     </main>
+
+    <footer class="site-footer">
+      <a href="https://github.com/bowuu/test-music-album" target="_blank" rel="noopener">Source</a> ·
+      <a href="./LICENSE">MIT (code) / CC0 1.0 (audio &amp; cover)</a> ·
+      Vendored:
+      <a href="./vendor/lamejs/LICENSE">lamejs (LGPL-3.0, based on LAME)</a>
+      (<a href="https://lame.sourceforge.net/" target="_blank" rel="noopener">lame.sourceforge.net</a>),
+      <a href="./vendor/ffmpeg/LICENSE">ffmpeg.wasm (MIT / GPL-2.0+)</a>,
+      <a href="./vendor/fflate/LICENSE">fflate (MIT)</a>
+    </footer>
   </div>
 
-  <script type="module" src="./app.js?v=3"></script>
+  <script type="module" src="./app.js?v=4"></script>
 </body>
 </html>
