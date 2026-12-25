@@ -3654,16 +3654,17 @@ export function synthesizeTrack(track, trackIdx, seed = 1337) {
 
         const t = stepTime(b, s, isAcoustic ? 2.2 : 0);
         const dur = ev.durSteps * stepSec;
-        const noteMidi = liftOct && ev.midi + liftOct <= 88 ? ev.midi + liftOct : ev.midi;
+        const noteLift = (liftOct && ev.midi + liftOct <= 88) ? liftOct : 0;
+        const noteMidi = ev.midi + noteLift;
         const freq = midiToFreq(noteMidi);
-        const gFreq = ev.glideFrom ? midiToFreq(ev.glideFrom + (liftOct && ev.midi + liftOct <= 88 ? liftOct : 0)) : 0;
+        const gFreq = ev.glideFrom ? midiToFreq(ev.glideFrom + noteLift) : 0;
         const velAmp = ev.vel * energy * (cycleIdx === 1 && isChorus ? 1.05 : 1.0);
 
         if (st === 'classical') {
           addStringNote(bufs, t, dur, freq, 0.30 * velAmp, 0.24, rand, 'soloViolin');
         } else if (st === 'folk') {
           if (ev.ornament && ev.ornMidi > 0) {
-            addWindOrBrass(bufs, t - 0.028 * SR, 0.030, midiToFreq(ev.ornMidi + (liftOct && ev.ornMidi + liftOct <= 88 ? liftOct : 0)), 0.13 * velAmp, 0.10, 'whistle', rand, 0.24, 0.06);
+            addWindOrBrass(bufs, t - 0.028 * SR, 0.030, midiToFreq(ev.ornMidi + noteLift), 0.13 * velAmp, 0.10, 'whistle', rand, 0.24, 0.06);
           }
           addWindOrBrass(bufs, t, dur, freq, 0.28 * velAmp, 0.10, 'whistle', rand, 0.30, 0.10, gFreq);
         } else if (st === 'jazz') {

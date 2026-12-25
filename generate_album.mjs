@@ -259,11 +259,11 @@ function createSemaphore(limit) {
   };
 }
 
-function isInsideDir(childPath, parentDir) {
+export function isInsideDir(childPath, parentDir) {
   const normChild = process.platform === 'win32' ? path.resolve(childPath).toLowerCase() : path.resolve(childPath);
   const normParent = process.platform === 'win32' ? path.resolve(parentDir).toLowerCase() : path.resolve(parentDir);
   const rel = path.relative(normParent, normChild);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
 function createSynthPool(size) {
@@ -787,6 +787,12 @@ if (isMain) {
   }
 
   main().catch((err) => {
+    for (const w of activeWorkers) {
+      try { w.terminate(); } catch {}
+    }
+    for (const proc of activeChildren) {
+      try { proc.kill('SIGTERM'); } catch {}
+    }
     cleanupTempFiles();
     console.error('\nError:', err.message);
     process.exit(1);
